@@ -1,3 +1,9 @@
+// Tauri links its Common Controls v6 manifest to binaries only. GNU ld
+// can reuse that resource directly for the separate lib test executable.
+#[cfg(all(test, target_os = "windows", target_env = "gnu"))]
+#[link(name = "libresource.a", kind = "static", modifiers = "+verbatim")]
+extern "C" {}
+
 mod app_config;
 mod app_store;
 mod auto_launch;

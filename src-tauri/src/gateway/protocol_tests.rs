@@ -457,6 +457,70 @@ fn check_response(
     Ok(())
 }
 
+// Opt-in bridge between the command-line developer tools and the real listener.
+// The normal protocol matrix below stays independent of Python.
+#[cfg(feature = "test-hooks")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn python_mock_smoke_over_real_gateway() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Command, Stdio};
+
+    struct Upstream(Child);
+    impl Drop for Upstream {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let tools = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools");
+    let mut mock = Upstream(
+        Command::new(python)
+            .current_dir(&tools)
+            .args(["mock_upstream.py", "--port", "0"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start Python mock"),
+    );
+    let mut address = String::new();
+    BufReader::new(mock.0.stdout.as_mut().unwrap())
+        .read_line(&mut address)
+        .unwrap();
+    let port: u16 = address
+        .trim()
+        .strip_prefix("Mock upstream listening at http://127.0.0.1:")
+        .expect("mock server is listening on loopback")
+        .parse()
+        .unwrap();
+    let config = GatewayConfig {
+        providers: vec![serde_json::from_value(json!({
+            "id":"smoke", "name":"smoke", "baseUrl":format!("http://127.0.0.1:{port}"),
+            "apiKey":"mock-key",
+            "models":[{"alias":ALIAS,"upstreamModel":"mock-chat","apiFormat":"openai_chat"}]
+        })).unwrap()],
+        enable_logging: false,
+        ..Default::default()
+    };
+    let db = Arc::new(Database::memory().unwrap());
+    db.set_setting(CONFIG_KEY, &serde_json::to_string(&config).unwrap())
+        .unwrap();
+    let server = configured_runtime(db, &config).await;
+    let info = server.start().await.unwrap();
+    let status = Command::new(python)
+        .current_dir(&tools)
+        .args(["smoke_test.py", "--check-tools", "--model", ALIAS])
+        .arg("--api-key")
+        .arg(&config.local_api_key)
+        .arg("--base-url")
+        .arg(format!("http://127.0.0.1:{}", info.port))
+        .env("NO_PROXY", "127.0.0.1")
+        .status();
+    server.stop().await.unwrap();
+    assert!(status.expect("run smoke tests").success());
+}
+
 #[tokio::test]
 #[serial_test::serial]
 async fn gateway_protocol_matrix_over_real_http() {

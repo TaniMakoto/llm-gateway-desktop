@@ -59,6 +59,30 @@ def contains_text(value: Any, needle: str) -> bool:
     return False
 
 
+def valid_echo_call(events: list[dict[str, Any]], marker: str) -> bool:
+    """Assemble tool fragments just as a Chat client would."""
+    call_id = name = arguments = ""
+    finishes = []
+    for event in events:
+        for choice in event.get("choices", []):
+            if choice.get("finish_reason"):
+                finishes.append(choice["finish_reason"])
+            message = choice.get("message") or choice.get("delta") or {}
+            for call in message.get("tool_calls") or []:
+                if call.get("index", 0) != 0:
+                    return False
+                call_id += call.get("id") or ""
+                function = call.get("function") or {}
+                name += function.get("name") or ""
+                arguments += function.get("arguments") or ""
+    try:
+        return bool(call_id) and name == "mock_echo" and finishes == ["tool_calls"] and (
+            json.loads(arguments) == {"text": marker}
+        )
+    except json.JSONDecodeError:
+        return False
+
+
 def run(args: argparse.Namespace) -> list[Result]:
     base = args.base_url.rstrip("/")
     openai_headers = {
@@ -110,6 +134,20 @@ def run(args: argparse.Namespace) -> list[Result]:
         joined = "\n".join(events)
         results.append(Result(name, status == 200 and marker in joined, f"HTTP {status}: {len(events)} data events"))
 
+    if args.check_tools:
+        tool = {"name": "mock_echo", "description": "Echo the input text",
+                "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}}
+        body = {**chat_body, "tools": [{"type": "function", "function": tool}]}
+        url = f"{base}/v1/chat/completions"
+        status, value = request_json(url, openai_headers, body)
+        ok = status == 200 and valid_echo_call([value], marker)
+        results.append(Result("chat-tool-json", ok, f"HTTP {status}: tool ID, arguments and finish reason"))
+        status, events = request_sse(url, openai_headers, {**body, "stream": True})
+        ok = status == 200 and events[-1:] == ["[DONE]"] and events.count("[DONE]") == 1
+        if ok:
+            ok = valid_echo_call([json.loads(data) for data in events[:-1]], marker)
+        results.append(Result("chat-tool-sse", ok, f"HTTP {status}: tool fragments and termination"))
+
     return results
 
 
@@ -118,6 +156,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--base-url", default="http://127.0.0.1:10888")
     parser.add_argument("--api-key", required=True)
     parser.add_argument("--model", required=True, help="Configured local route alias")
+    parser.add_argument("--check-tools", action="store_true", help="Also exercise mock_echo via a Chat upstream")
     return parser.parse_args()
 
 

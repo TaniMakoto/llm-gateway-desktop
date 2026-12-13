@@ -1,5 +1,9 @@
 fn main() {
     tauri_build::build();
+    // Make Tauri's existing resource object available to the GNU lib test harness.
+    if std::env::var("TARGET").is_ok_and(|target| target.ends_with("windows-gnu")) {
+        println!("cargo:rustc-link-search=native={}", std::env::var("OUT_DIR").unwrap());
+    }
     println!("cargo:rerun-if-env-changed=GITHUB_SHA");
     println!("cargo:rerun-if-env-changed=GATEWAY_BUILD_TIME");
     println!("cargo:rerun-if-changed=../.git/HEAD");
@@ -36,7 +40,8 @@ fn main() {
     // 1. Embeds the manifest into test binaries via /MANIFEST:EMBED
     // 2. Uses /MANIFEST:NO for the main binary to avoid duplicate resources
     //    (Tauri already handles manifest embedding for the app binary)
-    #[cfg(target_os = "windows")]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
     {
         let manifest_path = std::path::PathBuf::from(
             std::env::var("CARGO_MANIFEST_DIR").expect("missing CARGO_MANIFEST_DIR"),

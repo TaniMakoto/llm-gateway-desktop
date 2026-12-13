@@ -256,8 +256,11 @@ def main() -> None:
     for rel in RUST_FILES:
         check_rust_delimiters(ROOT / rel)
 
-    tsc = shutil.which("tsc")
+    # pnpm can prepend ./node_modules/.bin to PATH. On Windows a relative
+    # forward-slash path to tsc.CMD is interpreted as a command switch.
+    tsc = shutil.which("tsc", path=str(ROOT / "node_modules/.bin")) or shutil.which("tsc")
     if tsc:
+        tsc = str(pathlib.Path(tsc).resolve())
         with tempfile.TemporaryDirectory() as temp_dir:
             config_path = pathlib.Path(temp_dir) / "tsconfig.json"
             config_path.write_text(
@@ -286,7 +289,7 @@ def main() -> None:
             subprocess.run([tsc, "-p", str(config_path), "--pretty", "false"], check=True)
             print("PASS  TypeScript/TSX syntax (tsc --noCheck)")
     else:
-        print("SKIP  TypeScript syntax: global tsc is not installed")
+        print("SKIP  TypeScript syntax: tsc is not installed")
 
     print("\nStatic checks passed. Run pnpm typecheck and cargo test/build for full validation.")
 
