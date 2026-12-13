@@ -11,7 +11,7 @@ pub struct GatewayRuntime {
     // One lock covers the entire start/stop/reconfigure transaction. Concurrent
     // tray/UI requests cannot start two listeners or publish a stopped instance.
     server: Arc<Mutex<Option<ProxyServer>>>,
-    app_handle: RwLock<Option<tauri::AppHandle>>,
+    app_handle: RwLock<Option<crate::DesktopHandle>>,
 }
 
 impl GatewayRuntime {
@@ -23,7 +23,8 @@ impl GatewayRuntime {
         }
     }
 
-    pub fn set_app_handle(&self, handle: tauri::AppHandle) {
+    #[cfg(feature = "desktop")]
+    pub fn set_app_handle(&self, handle: crate::DesktopHandle) {
         *self.app_handle.write().unwrap_or_else(|e| e.into_inner()) = Some(handle);
     }
 

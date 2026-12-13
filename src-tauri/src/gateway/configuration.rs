@@ -194,7 +194,7 @@ pub(super) async fn apply(state: &AppState, config: &GatewayConfig) -> Result<()
         .await
 }
 
-pub(super) async fn save(
+pub(crate) async fn save(
     state: &AppState,
     mut config: GatewayConfig,
 ) -> Result<GatewayConfig, String> {

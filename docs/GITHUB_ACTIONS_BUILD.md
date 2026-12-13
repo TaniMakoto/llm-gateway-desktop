@@ -6,6 +6,7 @@ The workflow `.github/workflows/build-release.yml` builds:
 - Linux x64: `.deb` and `.AppImage`
 - macOS Apple Silicon: `.app` and `.dmg`
 - macOS Intel: `.app` and `.dmg`
+- Linux ARM64 server with the [Docker image, checksum and Compose files](SERVER.md) in the `linux-arm64-docker` workflow artifact
 
 ## Manual test build
 
@@ -47,7 +48,7 @@ git push origin v0.2.0
 gh run list --workflow build-release.yml --event push --limit 1 --json databaseId,url,headSha
 ```
 
-The workflow creates a **draft** Release. After all four build jobs pass:
+The workflow creates a **draft** desktop Release. The server bundle stays in Actions artifacts. After all build jobs pass:
 
 ```powershell
 gh release edit v0.2.0 --draft=false

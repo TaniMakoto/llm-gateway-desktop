@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Run the debug server in a disposable directory with loopback-only traffic."""
+from __future__ import annotations
+import argparse
+import gzip
+import http.client
+import json
+import os
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+import mock_upstream
+import smoke_test
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("binary", type=Path)
+    binary = parser.parse_args().binary.resolve()
+    os.environ["NO_PROXY"] = os.environ["no_proxy"] = "127.0.0.1,localhost"
+    observed = []
+
+    class CheckUpstream(mock_upstream.MockHandler):
+        def do_POST(self):
+            observed.append({k.lower(): v for k, v in self.headers.items()})
+            super().do_POST()
+
+        def log_message(self, *args):
+            pass
+
+    with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), CheckUpstream) as mock:
+        threading.Thread(target=mock.serve_forever, daemon=True).start()
+        sockets = [socket.socket() for _ in range(3)]
+        for sock in sockets:
+            sock.bind(("127.0.0.1", 0))
+        api, admin, edge = [s.getsockname()[1] for s in sockets]
+        for sock in sockets:
+            sock.close()
+        env = dict(os.environ, GATEWAY_DATA_DIR=tmp, GATEWAY_API_PORT=str(api),
+                   GATEWAY_ADMIN_PORT=str(admin), GATEWAY_EDGE_PORT=str(edge),
+                   HOME=tmp, USERPROFILE=tmp, HERMES_HOME=tmp, LLM_GATEWAY_TEST_HOME=tmp, GATEWAY_PUBLIC_BASE="")
+
+        def request(port, path, status, key=None, obj=None, headers=None, method=None):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+            try:
+                auth = {"Authorization": "Bearer " + key} if key else {}
+                data = obj if isinstance(obj, bytes) or obj is None else json.dumps(obj).encode()
+                conn.request(method or ("POST" if obj is not None else "GET"), path, data,
+                             {"Content-Type": "application/json", **auth, **(headers or {})})
+                resp = conn.getresponse()
+                raw = resp.read()
+                assert resp.status == status, (path, status, resp.status, len(raw))
+                return json.loads(raw) if raw and status < 400 else None
+            finally:
+                conn.close()
+
+        def start():
+            proc = subprocess.Popen([str(binary)], cwd=tmp, env=env)
+            try:
+                for _ in range(150):
+                    if proc.poll() is not None:
+                        raise RuntimeError("Server exited on startup")
+                    try:
+                        request(api, "/health", 200)
+                        return proc
+                    except OSError:
+                        time.sleep(.1)
+                raise RuntimeError("Server startup timed out")
+            except Exception:
+                stop(proc)
+                raise
+
+        def stop(proc):
+            if proc.poll() is None:
+                proc.terminate()
+            proc.wait(timeout=25)
+
+        proc = start()
+        try:
+            root = (Path(tmp) / "admin.token").read_text().strip()
+            def manage(path, data=None, status=200):
+                return request(admin, "/manage/" + path, status, root, data)
+
+            def issue(name, public, daily=100):
+                return manage("keys", dict(name=name, public=public, rpm=100, daily=daily))
+
+            assert manage("state")["publicHost"] == ""
+            request(admin, "/manage/state", 401)
+            request(admin, "/manage/state", 401, "invalid")
+            request(api, "/v1/models", 401, root)
+            request(api, "/v1/gateway/status", 404, root)
+            request(edge, "/manage/state", 404, root)
+            request(edge, "/health", 404)
+            manage("access", {"host": "api.example.org"}, 400)
+            print("PASS  admin and model authentication are separate")
+            phone, bot = issue("phone", False), issue("bot", True, daily=1)
+            private = phone["key"]
+            public = bot["key"]
+            request(admin, "/manage/state", 401, private)
+            request(api, "/v1/models", 401, public, headers={"x-api-key": private})
+            request(api, "/v1/models", 200, headers={"x-api-key": private})
+            for path in ("/v1/messages", "/v1/responses", "/v1/responses/compact", "/v1/chat/completions"):
+                request(api, path, 401, "invalid", {})
+            assert not observed
+            config = manage("state")
+            provider = dict(name="Mock", enabled=True, authStyle="auto", maxConcurrentRequests=4,
+                            baseUrl=f"http://127.0.0.1:{mock.server_port}",
+                            apiKey="fixture-upstream",
+                            models=[dict(alias="demo", upstreamModel="mock-chat", apiFormat="openai_chat")])
+            change = dict(providers=[provider], revision=config["revision"], policies={})
+            manage("providers", change, 204)
+            manage("providers", change, 409)
+            info = manage("state")
+            assert all(key not in json.dumps(info) for key in (private, public, root, "fixture-upstream"))
+            provider["id"] = info["providers"][0]["id"]
+            provider.pop("apiKey")
+            change["revision"] = info["revision"]
+            original = provider["baseUrl"]
+            provider["baseUrl"] = "https://example.org"
+            manage("providers", change, 400)
+            provider["baseUrl"] = original
+            manage("providers", change, 204)
+            print("PASS  no key disclosure, stale writes and credential reuse blocked")
+
+            proxy = {"Host": "api.example.org", "X-Forwarded-Proto": "https"}
+            request(edge, "/v1/models", 404, public, headers=proxy)
+            manage("access", {"host": "api.example.org"}, 204)
+            request(edge, "/v1/models", 404, public)
+            request(edge, "/v1/models", 404, public, headers={**proxy, "Host": "other.example.org"})
+            request(edge, "/v1/models", 403, private, headers=proxy)
+            request(edge, "/v1/models", 401, headers=proxy)
+            request(edge, "/v1/models", 200, public, headers=proxy)
+            body = dict(model="demo", messages=[dict(role="user", content="hello")])
+            path = "/v1/chat/completions"
+            request(edge, path, 200, public, gzip.compress(json.dumps(body).encode()),
+                    {**proxy, "Content-Encoding": "gzip", "Cookie": "test-marker", "Tailscale-User-Login": "test-marker"})
+            assert len(observed) == 1 and not any("test-marker" in v or public in v for v in observed[0].values())
+            request(edge, path, 429, public, body, proxy)
+            assert len(observed) == 1
+            manage("access", {"host": ""}, 204)
+            request(edge, "/v1/models", 404, public, headers=proxy)
+            print("PASS  independent public switch, HTTPS host, scope, quota, header filtering")
+            request(api, path, 413, private, gzip.compress(b"x" * (16 * 1024 * 1024 + 1)), {"Content-Encoding":"gzip"})
+            results = smoke_test.run(argparse.Namespace(base_url=f"http://127.0.0.1:{api}", api_key=private, model="demo", check_tools=True))
+            assert all(r.ok for r in results), [r.name for r in results if not r.ok]
+            print("PASS  10 HTTP and streaming cases through server and real Rust router")
+            for _ in range(25):
+                info = manage("state")
+                if info["recent"] and sum(k["tokens"] for k in info["keys"]):
+                    break
+                time.sleep(.1)
+            assert info["recent"] and sum(k["tokens"] for k in info["keys"])>0
+            request(admin, "/manage/keys/"+phone["id"], 204, root, method="DELETE")
+            request(api, "/v1/models", 401, private)
+            request(api, "/v1/models", 200, public)
+            stop(proc)
+            proc = start()
+            request(api, "/v1/models", 401, private)
+            request(edge, "/v1/models", 404, public, headers=proxy)
+            request(api, path, 429, public, body)
+            info = manage("state")
+            assert info["providers"] and info["recent"] and len(info["keys"]) == 1
+            print("PASS  usage, revocation, route and quota persistence across restart")
+            stop(proc)
+            env["GATEWAY_PUBLIC_BASE"] = "https://api.example.org/llm"
+            proc = start()
+            assert manage("state")["publicTarget"] == "api.example.org/llm"
+            manage("access", {"host": "api.example.org"}, 400)
+            manage("access", {"host": "api.example.org/llm"}, 204)
+            request(edge, "/v1/models", 404, public, headers=proxy)
+            request(edge, "/llm/v1/models", 200, public, headers=proxy)
+            request(edge, "/llm/manage/state", 404, root, headers=proxy)
+            request(admin, "/manage/keys/"+bot["id"], 204, root, method="DELETE")
+            assert manage("state")["publicHost"] == ""
+            request(edge, "/llm/v1/models", 404, public, headers=proxy)
+            print("PASS  shared-site path isolation, pinned HTTPS address and last-key shutdown")
+        finally:
+            stop(proc)
+            mock.shutdown()
+
+
+if __name__ == "__main__":
+    main()

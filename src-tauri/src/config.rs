@@ -181,6 +181,10 @@ pub fn get_claude_settings_path() -> PathBuf {
 
 /// 获取应用配置目录路径 (~/.llm-gateway-desktop)
 pub fn get_app_config_dir() -> PathBuf {
+    #[cfg(feature = "server")]
+    if let Some(path) = crate::server::data_dir() {
+        return path.to_owned();
+    }
     // A portable package is explicitly self-contained. The marker next to the
     // executable takes precedence over any path override saved by an installed
     // copy of the application on the same machine.
@@ -188,6 +192,7 @@ pub fn get_app_config_dir() -> PathBuf {
         return portable_dir;
     }
 
+    #[cfg(feature = "desktop")]
     if let Some(custom) = crate::app_store::get_app_config_dir_override() {
         return custom;
     }

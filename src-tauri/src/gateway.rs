@@ -23,8 +23,11 @@ use std::path::PathBuf;
 use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+#[cfg(feature = "desktop")]
 use tauri::menu::{Menu, MenuBuilder, MenuItem};
+#[cfg(feature = "desktop")]
 use tauri::Manager;
+#[cfg(feature = "desktop")]
 use tauri_plugin_opener::OpenerExt;
 
 pub(crate) const CONFIG_KEY: &str = "unified_gateway_config_v1";
@@ -32,7 +35,7 @@ const GENERATED_CATEGORY: &str = "unified_gateway";
 const MODEL_REGISTRY_OVERRIDES_FILE: &str = "model-registry.overrides.json";
 const MODEL_REGISTRY_OVERRIDES_VERSION: u32 = 1;
 const GATEWAY_CONFIG_SCHEMA_VERSION: u32 = 1;
-mod configuration;
+pub(crate) mod configuration;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -71,7 +74,7 @@ pub fn routing_weights_for_alias(
         .unwrap_or_default()
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn resolve_gateway_model_capabilities(
     request: ResolveGatewayModelCapabilitiesRequest,
 ) -> GatewayModelCapabilityResolution {
@@ -101,6 +104,7 @@ pub fn resolve_gateway_model_capabilities(
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn get_gateway_model_registry(
     state: tauri::State<'_, AppState>,
@@ -930,7 +934,7 @@ fn migrate_legacy_config(value: &Value) -> Result<GatewayConfig, String> {
     })
 }
 
-fn normalize_config(mut config: GatewayConfig) -> GatewayConfig {
+pub(crate) fn normalize_config(mut config: GatewayConfig) -> GatewayConfig {
     config.listen_address = config.listen_address.trim().to_string();
     config.local_api_key = config.local_api_key.trim().to_string();
     config.routing_policies = config
@@ -1040,7 +1044,7 @@ pub fn routing_policy_for_alias(config: &GatewayConfig, alias: &str) -> GatewayR
         .unwrap_or_default()
 }
 
-fn validate_config(config: &GatewayConfig) -> Result<(), String> {
+pub(crate) fn validate_config(config: &GatewayConfig) -> Result<(), String> {
     if config.schema_version != GATEWAY_CONFIG_SCHEMA_VERSION {
         return Err("网关配置版本不受支持，请重新读取配置或升级程序".into());
     }
@@ -1592,6 +1596,7 @@ pub fn openai_models_response(db: &Database) -> Result<Value, AppError> {
     Ok(json!({ "object": "list", "data": data }))
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_gateway_snapshot(
     state: tauri::State<'_, AppState>,
@@ -1610,6 +1615,7 @@ pub async fn get_gateway_snapshot(
     })
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_gateway_runtime_snapshot(
     state: tauri::State<'_, AppState>,
@@ -1666,6 +1672,7 @@ pub(crate) async fn apply_runtime_config(state: &AppState, config: &GatewayConfi
     configuration::apply(state, config).await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn save_gateway_config(
     state: tauri::State<'_, AppState>,
@@ -1676,6 +1683,7 @@ pub async fn save_gateway_config(
     configuration::save(&state, config).await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn start_gateway(
     state: tauri::State<'_, AppState>,
@@ -1686,6 +1694,7 @@ pub async fn start_gateway(
     state.gateway_runtime.start().await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn stop_gateway(state: tauri::State<'_, AppState>) -> Result<(), String> {
     state.gateway_runtime.stop().await
@@ -1699,6 +1708,7 @@ pub struct FetchProviderModelsRequest {
     pub api_format: Option<GatewayApiFormat>,
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn fetch_gateway_provider_models(
     request: FetchProviderModelsRequest,
@@ -1742,6 +1752,7 @@ pub async fn fetch_gateway_provider_models(
     })
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn generate_gateway_api_key() -> String {
     generate_local_key()
@@ -1751,6 +1762,7 @@ pub fn generate_gateway_api_key() -> String {
 ///
 /// 目录不存在时先建出来——用户常在开启录制后才想去看文件，此时目录可能
 /// 还没被第一次写入创建。路径口径复用 `body_recorder::recording_dir()`。
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn open_gateway_recording_folder(handle: tauri::AppHandle) -> Result<bool, String> {
     let dir = crate::proxy::body_recorder::recording_dir()
@@ -2679,6 +2691,7 @@ async fn read_response_text(response: reqwest::Response) -> Result<String, Strin
 ///
 /// 返回 `(原始响应文本, 解析结果, 流内错误)`。原始文本保留 SSE 帧原貌，
 /// 便于在测试页里直接排查上游到底发了什么。
+#[cfg(feature = "desktop")]
 async fn read_stream_response(
     format: GatewayApiFormat,
     response: reqwest::Response,
@@ -2931,6 +2944,7 @@ struct TestOutcome {
     stream_error: Option<String>,
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn test_gateway_model(
     state: tauri::State<'_, AppState>,
@@ -3051,6 +3065,7 @@ pub async fn test_gateway_model(
     }
 }
 
+#[cfg(feature = "desktop")]
 pub fn create_gateway_tray_menu(
     app: &tauri::AppHandle,
 ) -> tauri::Result<Menu<tauri::Wry>> {
@@ -3068,6 +3083,7 @@ pub fn create_gateway_tray_menu(
         .build()
 }
 
+#[cfg(feature = "desktop")]
 pub fn handle_gateway_tray_menu_event(app: &tauri::AppHandle, id: &str) {
     match id {
         "gateway_show" => {

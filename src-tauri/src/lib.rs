@@ -1,11 +1,23 @@
 // Tauri links its Common Controls v6 manifest to binaries only. GNU ld
 // can reuse that resource directly for the separate lib test executable.
-#[cfg(all(test, target_os = "windows", target_env = "gnu"))]
+#[cfg(all(feature = "desktop", test, target_os = "windows", target_env = "gnu"))]
 #[link(name = "libresource.a", kind = "static", modifiers = "+verbatim")]
 extern "C" {}
 
+#[cfg(feature = "server")]
+pub mod server;
+
+// The HTTP engine runs without an application window in the server build.
+#[cfg(feature = "desktop")]
+pub(crate) type DesktopHandle = tauri::AppHandle;
+#[cfg(not(feature = "desktop"))]
+#[derive(Debug, Clone)]
+pub(crate) enum DesktopHandle {}
+
 mod app_config;
+#[cfg(feature = "desktop")]
 mod app_store;
+#[cfg(feature = "desktop")]
 mod auto_launch;
 mod build_info;
 mod claude_desktop_config;
@@ -13,6 +25,7 @@ mod claude_mcp;
 mod codex_config;
 mod codex_history_migration;
 mod codex_state_db;
+#[cfg(feature = "desktop")]
 mod commands;
 mod config;
 mod database;
@@ -24,8 +37,10 @@ mod gateway_chat;
 mod gateway_runtime;
 pub mod hermes_config;
 mod init_status;
+#[cfg(feature = "desktop")]
 mod lightweight;
 #[cfg(target_os = "linux")]
+#[cfg(feature = "desktop")]
 mod linux_fix;
 mod mcp;
 mod model_capabilities;
@@ -42,13 +57,22 @@ mod services;
 mod settings;
 mod store;
 
+#[cfg(feature = "desktop")]
 mod tray;
+#[cfg(feature = "desktop")]
 mod usage_events;
+#[cfg(not(feature = "desktop"))]
+mod usage_events {
+    // Desktop listeners only. The server reads committed usage from SQLite.
+    pub fn notify_log_recorded() {}
+}
 mod usage_script;
 
 pub use app_config::{AppType, InstalledSkill, McpApps, McpServer, MultiAppConfig, SkillApps};
 pub use codex_config::{get_codex_auth_path, get_codex_config_path, write_codex_live_atomic};
+#[cfg(feature = "desktop")]
 pub use commands::open_provider_terminal;
+#[cfg(feature = "desktop")]
 pub use commands::*;
 pub use config::{get_claude_mcp_path, get_claude_settings_path, read_json_file};
 pub use database::{Database, Profile};
@@ -61,17 +85,25 @@ pub use services::{
 };
 pub use settings::{update_settings, AppSettings};
 pub use store::AppState;
+#[cfg(feature = "desktop")]
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+#[cfg(feature = "desktop")]
 use std::sync::Arc;
 #[cfg(target_os = "macos")]
+#[cfg(feature = "desktop")]
 use tauri::image::Image;
+#[cfg(feature = "desktop")]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+#[cfg(feature = "desktop")]
 use tauri::RunEvent;
+#[cfg(feature = "desktop")]
 use tauri::Manager;
+#[cfg(feature = "desktop")]
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
 #[cfg(target_os = "windows")]
+#[cfg(feature = "desktop")]
 fn set_windows_app_user_model_id(app: &tauri::AppHandle) {
     let app_id = app.config().identifier.clone();
     let wide_app_id: Vec<u16> = app_id.encode_utf16().chain(std::iter::once(0)).collect();
@@ -88,6 +120,7 @@ fn set_windows_app_user_model_id(app: &tauri::AppHandle) {
 }
 
 #[cfg(target_os = "macos")]
+#[cfg(feature = "desktop")]
 fn macos_tray_icon() -> Option<Image<'static>> {
     const ICON_BYTES: &[u8] = include_bytes!("../icons/tray/macos/statusbar_template_3x.png");
 
@@ -101,6 +134,7 @@ fn macos_tray_icon() -> Option<Image<'static>> {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+#[cfg(feature = "desktop")]
 pub fn run() {
     // Portable mode must be prepared before Tauri creates the Windows webview,
     // otherwise WebView2 may place browser data outside the portable folder.
@@ -585,6 +619,7 @@ pub fn run() {
 /// 应用退出前的清理工作
 ///
 /// 仅停止本地网关监听服务。精简版从不扫描、接管或恢复外部 CLI 配置。
+#[cfg(feature = "desktop")]
 pub async fn cleanup_before_exit(app_handle: &tauri::AppHandle) {
     if let Some(state) = app_handle.try_state::<store::AppState>() {
         if state.gateway_runtime.is_running().await {
@@ -606,6 +641,7 @@ pub async fn cleanup_before_exit(app_handle: &tauri::AppHandle) {
 /// 触发 tray-icon 内部的 `remove_tray_icon` → `Shell_NotifyIconW(NIM_DELETE)`，
 /// 在进程结束前干净地把图标摘掉。其它平台 `set_visible(false)` 也是
 /// 正常的隐藏/移除语义，作为跨平台兜底也安全。
+#[cfg(feature = "desktop")]
 pub(crate) fn remove_tray_icon_before_exit(app_handle: &tauri::AppHandle) {
     if let Some(tray) = app_handle.tray_by_id(tray::TRAY_ID) {
         if let Err(e) = tray.set_visible(false) {
@@ -621,6 +657,7 @@ pub(crate) fn remove_tray_icon_before_exit(app_handle: &tauri::AppHandle) {
 // ============================================================
 
 /// 检测是否为中文环境
+#[cfg(feature = "desktop")]
 fn is_chinese_locale() -> bool {
     std::env::var("LANG")
         .or_else(|_| std::env::var("LC_ALL"))
@@ -631,6 +668,7 @@ fn is_chinese_locale() -> bool {
 
 /// 显示数据库初始化/Schema 迁移失败对话框
 /// 返回 true 表示用户选择重试，false 表示用户选择退出
+#[cfg(feature = "desktop")]
 fn show_database_init_error_dialog(
     app: &tauri::AppHandle,
     db_path: &std::path::Path,
@@ -705,6 +743,7 @@ fn show_database_init_error_dialog(
 /// 退出并触发各插件的 `RunEvent::Exit` 钩子；任何与之并发的自定义清理任务都
 /// 可能与插件退出钩子争用同一状态而死锁。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "desktop")]
 enum ExitRequestAction {
     /// `code` 为 `None`：运行时自动触发（如隐藏窗口的 WebView 被回收导致无存活
     /// 窗口），阻止退出、保持托盘后台运行。
@@ -716,6 +755,7 @@ enum ExitRequestAction {
     CleanupAndExit,
 }
 
+#[cfg(feature = "desktop")]
 fn classify_exit_request(code: Option<i32>) -> ExitRequestAction {
     match code {
         None => ExitRequestAction::StayInTray,
@@ -728,12 +768,14 @@ fn classify_exit_request(code: Option<i32>) -> ExitRequestAction {
 // 在应用主动退出前显式持久化窗口状态
 // ============================================================
 
+#[cfg(feature = "desktop")]
 fn window_state_flags() -> StateFlags {
     StateFlags::POSITION | StateFlags::SIZE | StateFlags::MAXIMIZED
 }
 
 /// 当前应用的退出路径会拦截 `ExitRequested` 并最终直接 `std::process::exit(0)`，
 /// 这里需要在真正结束进程前手动落盘，避免 window-state 插件的默认退出钩子被绕过。
+#[cfg(feature = "desktop")]
 pub fn save_window_state_before_exit(app_handle: &tauri::AppHandle) {
     if portable::is_portable() {
         return;
@@ -751,6 +793,7 @@ pub fn save_window_state_before_exit(app_handle: &tauri::AppHandle) {
 /// macOS single-instance 使用 `/tmp/{identifier}.sock`。我们有若干路径会直接
 /// `std::process::exit(0)`，不会触发插件挂在 `RunEvent::Exit` 上的清理钩子。
 /// 重启前主动 destroy 可以避免新进程误连旧 listener 后自行退出。
+#[cfg(feature = "desktop")]
 pub fn destroy_single_instance_lock(app_handle: &tauri::AppHandle) {
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     tauri_plugin_single_instance::destroy(app_handle);
@@ -766,6 +809,7 @@ pub fn destroy_single_instance_lock(app_handle: &tauri::AppHandle) {
 /// 有意不调 `AppHandle::cleanup_before_exit()`：它会在调用线程上 Drop 托盘
 /// 图标，而 macOS 的 NSStatusItem 操作要求主线程；`set_visible(false)` 走
 /// `run_item_main_thread` 代理，跨线程安全（见 `remove_tray_icon_before_exit`）。
+#[cfg(feature = "desktop")]
 pub fn restart_process(app_handle: &tauri::AppHandle) -> ! {
     remove_tray_icon_before_exit(app_handle);
     destroy_single_instance_lock(app_handle);
@@ -773,6 +817,7 @@ pub fn restart_process(app_handle: &tauri::AppHandle) -> ! {
 }
 
 #[cfg(test)]
+#[cfg(feature = "desktop")]
 mod tests {
     use super::{classify_exit_request, ExitRequestAction};
 

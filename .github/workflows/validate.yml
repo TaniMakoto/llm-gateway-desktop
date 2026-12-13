@@ -80,3 +80,9 @@ jobs:
 
       - name: Protocol matrix over real gateway HTTP
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml gateway::protocol_tests --lib -- --nocapture
+
+      - name: Check server console
+        run: pnpm exec prettier --check server/web
+
+      - name: Test headless gateway with isolated HTTP fixtures
+        run: bash server/check.sh

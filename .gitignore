@@ -5,6 +5,9 @@ release/
 *.log
 .env
 .env.local
+gateway-data/
+admin.token
+/gateway-arm64.tar.gz
 *.tsbuildinfo
 .npmrc
 CLAUDE.md

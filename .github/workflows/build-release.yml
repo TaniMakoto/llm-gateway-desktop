@@ -70,6 +70,56 @@ jobs:
       - name: Rust lib tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
 
+  build-server:
+    name: Linux ARM64 server
+    needs: validate
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    env:
+      GATEWAY_IMAGE: llm-gateway-server:arm64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test headless gateway with isolated HTTP fixtures
+        run: bash server/check.sh
+      - name: Build native ARM64 image
+        run: |
+          docker build --build-arg GITHUB_SHA="$GITHUB_SHA" -t "$GATEWAY_IMAGE" -f server/Dockerfile .
+          test "$(docker image inspect --format '{{.Architecture}}' "$GATEWAY_IMAGE")" = arm64
+      - name: Verify Compose and default access policy
+        run: |
+          docker compose up -d --no-build --wait --wait-timeout 90
+          check() {
+            test "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$1")" = "$2"
+          }
+          check 10888/health 200
+          check 10888/v1/models 401
+          check 10889/ 200
+          check 10889/manage/state 401
+          check 10890/v1/models 404
+          check 10890/manage/state 404
+      - name: Stop test instance
+        if: always()
+        run: docker compose down
+      - name: Package offline Docker image
+        run: |
+          docker save "$GATEWAY_IMAGE" | gzip > gateway-arm64.tar.gz
+          sha256sum gateway-arm64.tar.gz > SHA256SUMS
+      - name: Upload server bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-arm64-docker
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            gateway-arm64.tar.gz
+            SHA256SUMS
+            compose.yaml
+            server/Caddyfile
+            docs/SERVER.md
+            LICENSE
+
   build:
     name: ${{ matrix.name }}
     needs: validate

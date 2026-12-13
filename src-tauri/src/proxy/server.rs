@@ -55,7 +55,7 @@ pub struct ProxyState {
     /// 客户端显式提供的会话 ID，或由内容哈希派生的稳定键。
     pub session_affinity: Arc<RwLock<SessionAffinityStore>>,
     /// AppHandle，用于发射事件和更新托盘菜单
-    pub app_handle: Option<tauri::AppHandle>,
+    pub app_handle: Option<crate::DesktopHandle>,
     /// 故障转移切换管理器
     pub failover_manager: Arc<FailoverSwitchManager>,
 }
@@ -75,7 +75,7 @@ impl ProxyServer {
     pub fn new(
         config: ProxyConfig,
         db: Arc<Database>,
-        app_handle: Option<tauri::AppHandle>,
+        app_handle: Option<crate::DesktopHandle>,
     ) -> Self {
         // 创建共享的 ProviderRouter（熔断器状态将跨所有请求保持）
         let provider_router = Arc::new(ProviderRouter::new(db.clone()));
@@ -399,6 +399,16 @@ impl ProxyServer {
             app_type.to_string(),
             (provider_id.to_string(), provider_name.to_string()),
         );
+    }
+
+    #[cfg(feature = "server")]
+    pub(crate) async fn service_router(&self) -> Router {
+        let mut status = self.state.status.write().await;
+        status.running = true;
+        status.address = self.config.listen_address.clone();
+        status.port = self.config.listen_port;
+        *self.state.start_time.write().await = Some(std::time::Instant::now());
+        self.build_router()
     }
 
     fn build_router(&self) -> Router {

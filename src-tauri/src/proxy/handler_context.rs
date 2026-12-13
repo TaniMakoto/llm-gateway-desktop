@@ -24,6 +24,10 @@ pub struct StreamingTimeoutConfig {
 }
 
 fn scoped_session_affinity_key(app_type: &str, model: &str, session_id: &str) -> String {
+    #[cfg(feature = "server")]
+    if let Ok(id) = crate::server::keys::CLIENT.try_with(Clone::clone) {
+        return format!("{id}\0{app_type}\0{model}\0{session_id}");
+    }
     format!("{app_type}\u{0}{model}\u{0}{session_id}")
 }
 
@@ -239,6 +243,13 @@ impl RequestContext {
             session_id
         );
 
+        let trace = super::request_trace::RequestTrace::new(
+            super::response_processor::usage_logging_enabled(state).then(|| state.db.clone()),
+            app_type_str,
+            body,
+        );
+        #[cfg(feature = "server")]
+        crate::server::keys::attach(&state.db, trace.id());
         Ok(Self {
             start_time,
             app_config,
@@ -247,8 +258,7 @@ impl RequestContext {
             current_provider_id,
             request_model,
             reasoning_effort: None,
-            trace: super::request_trace::RequestTrace::new(
-                super::response_processor::usage_logging_enabled(state).then(|| state.db.clone()), app_type_str, body),
+            trace,
             outbound_model: None,
             tag,
             app_type_str,

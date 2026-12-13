@@ -1,0 +1,11 @@
+[package]
+name = "gateway-server"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+llm-gateway-desktop = { path = "..", default-features = false, features = ["server"] }
+anyhow = "1.0"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

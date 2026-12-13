@@ -1,0 +1,110 @@
+# 个人网关服务端
+
+同一套 Rust 引擎处理桌面与服务端的模型路由、协议转换、工具调用、流式输出和故障切换。桌面版仍是默认构建。服务端使用独立的数据卷和 Web 控制台，适合个人的手机、电脑和服务器分别接入。两端不自动同步密钥或配置。
+
+## 部署
+
+在 Linux 主机上安装 Docker Engine 和 Compose v2。以下命令在项目根目录运行。按主机权限决定是否在 Docker 命令前加 `sudo`。
+
+```sh
+docker compose up -d --build --wait
+docker compose ps
+```
+
+在 ARM64 上还可以下载 GitHub Actions 的 `linux-arm64-docker` 构件，解压后在其中执行下列命令。使用预构建镜像时，后续更新也要加载新镜像，并沿用同一镜像名称。
+
+```sh
+sha256sum -c SHA256SUMS
+docker load -i gateway-arm64.tar.gz
+GATEWAY_IMAGE=llm-gateway-server:arm64 docker compose up -d --no-build --wait
+```
+
+网关容器使用 Linux 主机网络和非特权 UID 10001。三个监听器均固定在 `127.0.0.1`。端口冲突时可在项目根目录的 `.env` 调整下表中的变量，再运行 Compose。请勿将这些端口加入公网入站规则。
+
+| 默认端口 | 变量 | 用途 |
+| --- | --- | --- |
+| 10888 | `GATEWAY_API_PORT` | 私有模型 API。仅 `GET /health` 免鉴权 |
+| 10889 | `GATEWAY_ADMIN_PORT` | 管理页面与 `/manage/*`。管理操作要求专用令牌 |
+| 10890 | `GATEWAY_EDGE_PORT` | 本机 HTTPS 反向代理的后端。默认关闭，仅允许模型列表和推理请求 |
+
+## 首次登录
+
+1. 在可信的服务器终端执行 `docker compose exec -T gateway cat /data/admin.token`，将管理令牌存入密码管理器。不要将它用作应用密钥，也不要放进 URL、工单、日志或截图。
+2. 在个人电脑建立 SSH 隧道并保持窗口打开。将示例主机名和用户替换成实际值。使用跳板机时可以在目标前加 `-J user@jump.example.org`。
+3. 打开 [本地管理面板](http://127.0.0.1:11889/)，输入管理令牌。页面只在内存中保留登录状态。刷新、退出后需重新输入。
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes \
+  -L 127.0.0.1:11889:127.0.0.1:10889 \
+  -L 127.0.0.1:11888:127.0.0.1:10888 user@server.example.org
+```
+
+在 **供应商与路由** 中添加 HTTPS 上游地址、上游密钥、模型 ID、协议和本地别名。多个供应商使用相同别名即组成候选线路。可以调整优先级、轮询或按未完成请求数分流。保存即应用，更改上游地址需重新填入密钥。
+
+在 **应用密钥** 为每个应用生成不同的密钥，立即保存。服务端只保存摘要，遗失后需撤销并重新签发。默认仅限私网，使用上面的隧道时，OpenAI 兼容客户端填 `http://127.0.0.1:11888/v1`，Anthropic 客户端填 `http://127.0.0.1:11888`。模型名使用本地别名。请求只携带一种凭据，使用 `Authorization: Bearer <应用密钥>` 或 `x-api-key`。远程设备可建立自己的隧道，或使用下方的公网模式。
+
+## 可选公网访问
+
+只把模型路径交给 HTTPS 反向代理。管理面板一直使用 SSH 隧道。不要把 10888 或 10889 配进公网站点，也不要让外部请求自行决定协议头。代理与网关需位于同一台可信主机。
+
+### 独占域名与端口
+
+适用于主机的 80 和 443 空闲且域名已解析到此主机的情形。确认主机和云端防火墙允许所需的 HTTP 与 HTTPS 访问。将以下两行写入 `.env`，替换为自己的域名。
+
+```ini
+PUBLIC_DOMAIN=api.example.org
+GATEWAY_PUBLIC_BASE=https://api.example.org
+```
+
+运行 `docker compose --profile https up -d --build --wait`。自带的 [Caddyfile](../server/Caddyfile) 只转发五个模型接口。预构建镜像使用前述 `GATEWAY_IMAGE` 和 `--no-build`。在更改配置时继续带上 `--profile https`。使用自动证书前请检查 [Caddy 的 HTTPS 要求](https://caddyserver.com/docs/automatic-https)。
+
+### 与现有 HTTPS 站点共用域名
+
+沿用现有反向代理，跳过 Compose 的 https 配置。将 `GATEWAY_PUBLIC_BASE=https://example.org/llm` 写入 `.env` 并重新运行网关容器。将以下匹配规则放进对应 HTTPS 站点，保留路径前缀。先验证配置和其他路径，再按现有服务的方式加载。
+
+```caddyfile
+@personalGateway {
+    host example.org
+    method GET POST
+    path /llm/v1/models /llm/v1/chat/completions /llm/v1/responses /llm/v1/responses/compact /llm/v1/messages
+}
+route @personalGateway {
+    request_body {
+        max_size 16MB
+    }
+    reverse_proxy 127.0.0.1:10890 {
+        header_up Host {host}
+        header_up X-Forwarded-Proto https
+        header_up -Proxy-Authorization
+        header_up -Cookie
+        header_down Cache-Control no-store
+        flush_interval -1
+    }
+}
+```
+
+### 开关和鉴权
+
+创建一把勾选 **允许这把密钥从公网调用** 的应用密钥。在 **接入与公网** 确认 HTTPS 地址并开启公网。这个开关只改访问策略，DNS、证书和防火墙由部署环境管理。未设置 `GATEWAY_PUBLIC_BASE` 时，面板允许手填使用根路径的域名。
+
+- 共享站点示例的 OpenAI 地址为 `https://example.org/llm/v1`，Anthropic 地址为 `https://example.org/llm`。独占域名模式没有 `/llm` 前缀。
+- 检查 `GET /llm/v1/models`。关闭时返回 404。开启后无密钥返回 401，仅私网密钥返回 403，授权密钥返回 200。管理和健康检查路径不应转发。
+- 关闭或撤销会拒绝新请求，已开始的响应可继续输出。撤销最后一把有公网权限的密钥时自动关闭公网。策略和限额在重启后保留。
+- 每把密钥的分钟额度包含模型列表请求。每日推理额度按 UTC 零点重置，计入通过鉴权和额度检查的推理请求，包括失败请求。一次请求内的上游切换只占一次。达到额度或总并发限制时返回 429。请求上限无法保证费用上限，请同时设置供应商预算。
+- 网关最多同时处理 48 个请求，上传及解压后的大小各限 16 MiB。代理可进一步限制。运行概览显示最终结果，上游某次失败后仍可能切换成功。
+
+## 数据和维护
+
+- Compose 的 `gateway_data` 卷含管理令牌、SQLite 配置、上游密钥和请求元数据。应用密钥使用摘要存储。上游调用需要可读取的上游密钥，卷和备份均按敏感数据保护。服务端关闭请求正文录制。使用量明细按 30 天周期归档。
+- 备份前停掉网关，使用有权限的账号对整个卷做加密备份，保留 UID 和权限，再恢复运行。更新前保留可用镜像和备份。停止服务用 `docker compose stop gateway`，不要删除卷。
+- 管理令牌轮换时，在可信终端执行以下操作。重启时服务生成新令牌，旧令牌失效。正常使用时不需要轮换数据卷。
+
+```sh
+docker compose exec -T gateway sh -ec 'rm /data/admin.token'
+docker compose restart gateway
+docker compose exec -T gateway cat /data/admin.token
+```
+
+## 开发与验证
+
+`src-tauri/headless` 是独立可执行包，依赖关闭桌面功能的共享库。`src-tauri/src/server` 负责鉴权、访问策略、管理 API 和用量归属。`server/web` 随二进制一同打包，不依赖外部站点。Linux 开发环境可执行 `bash server/check.sh`。调试构建仅额外允许 `http://127.0.0.1` 作为本机测试上游。测试会使用临时数据库和模拟密钥，覆盖独立监听、密钥撤销、路径隔离、配额、重启、流式输出和工具调用。

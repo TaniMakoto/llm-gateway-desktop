@@ -4,7 +4,13 @@ A local desktop gateway for managing multiple LLM API providers behind one stabl
 
 > **Project status:** early alpha. The source includes automated validation and cross-platform packaging workflows, but real-provider compatibility still needs broader testing. Do not rely on it as the only path to a production API.
 
-## Features
+## Personal server on Linux
+
+The desktop app remains the default build. A separate headless service uses the same routing and translation engine, with a private Web console, per-app keys, quotas and an optional HTTPS API.
+
+From the repository root on a Linux Docker host, run `docker compose up -d --build --wait`. By default all three listeners bind to loopback and the public API is disabled. See the [server setup and access guide](docs/SERVER.md) for ARM64 images, SSH access, HTTPS, key rotation and backups.
+
+## Desktop features
 
 - Local endpoint, defaulting to `http://127.0.0.1:10888`
 - Desktop configuration UI and system tray

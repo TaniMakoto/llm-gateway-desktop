@@ -1,0 +1,54 @@
+name: llm-gateway
+services:
+  gateway:
+    image: ${GATEWAY_IMAGE:-llm-gateway-server:local}
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+      args:
+        GITHUB_SHA: ${GATEWAY_BUILD_COMMIT:-local}
+    network_mode: host
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    volumes:
+      - gateway_data:/data
+    environment:
+      GATEWAY_API_PORT: ${GATEWAY_API_PORT:-10888}
+      GATEWAY_ADMIN_PORT: ${GATEWAY_ADMIN_PORT:-10889}
+      GATEWAY_EDGE_PORT: ${GATEWAY_EDGE_PORT:-10890}
+      GATEWAY_PUBLIC_BASE: ${GATEWAY_PUBLIC_BASE:-}
+    stop_grace_period: 25s
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS --max-time 3 http://127.0.0.1:$${GATEWAY_API_PORT}/health >/dev/null && curl -fsS --max-time 3 http://127.0.0.1:$${GATEWAY_ADMIN_PORT}/ >/dev/null"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 10s
+    logging:
+      options:
+        max-size: 10m
+        max-file: "3"
+  https:
+    profiles: [https]
+    image: caddy:2-alpine
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:-}
+      GATEWAY_EDGE_PORT: ${GATEWAY_EDGE_PORT:-10890}
+    entrypoint: ["/bin/sh", "-ec"]
+    command: ['test -n "$${PUBLIC_DOMAIN}" || { echo "Set PUBLIC_DOMAIN first"; exit 1; }; exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile']
+    volumes:
+      - ./server/Caddyfile:/etc/caddy/Caddyfile:ro
+      - tls_data:/data
+      - tls_config:/config
+volumes:
+  gateway_data:
+  tls_data:
+  tls_config:
