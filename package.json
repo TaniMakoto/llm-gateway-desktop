@@ -10,7 +10,7 @@
     "dev:renderer": "vite",
     "build:renderer": "vite build",
     "typecheck": "tsc --noEmit",
-    "test:renderer": "node --experimental-strip-types --test tests/gateway.test.mjs",
+    "test:renderer": "node --experimental-strip-types --test tests/gateway.test.mjs tests/server-web.test.mjs",
     "format": "prettier --write \"src/**/*.{ts,tsx,css,json}\"",
     "format:check": "prettier --check \"src/**/*.{ts,tsx,css,json}\""
   },

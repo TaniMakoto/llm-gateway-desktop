@@ -298,20 +298,42 @@ function providers() {
       : "")
   );
 }
+// Infer the model URL only for direct, same-port forwarding. A custom
+// reverse proxy can map admin and model traffic to unrelated destinations.
+function privateEndpoint({ hostname, port, protocol }, [apiPort, adminPort]) {
+  const ipv4 = /^\d+\.\d+\.\d+\.\d+$/.test(hostname);
+  const [first, second] = hostname.split(".").map(Number);
+  const tailnet =
+    (ipv4 && first === 100 && second >= 64 && second <= 127) ||
+    hostname.startsWith("[fd7a:115c:a1e0:");
+  const loopback =
+    (ipv4 && first === 127) || hostname === "[::1]" || hostname === "localhost";
+  if (
+    protocol === "http:" &&
+    Number(port || 80) === adminPort &&
+    (tailnet || loopback)
+  ) {
+    return {
+      url: `http://${hostname}:${apiPort}`,
+      note: tailnet
+        ? "已按当前面板的私网地址生成。请在连接同一 Tailscale 网络的设备上使用。"
+        : "以下地址供当前设备使用。通过 SSH 接入时，请保持隧道连接。",
+    };
+  }
+  return {
+    url: `http://127.0.0.1:${apiPort}`,
+    note: "下方为网关主机的回环地址。其他设备请使用实际的私网或转发地址。",
+  };
+}
+
 function access() {
   const host = state.publicHost;
   const port = state.ports;
-  const local =
-    location.hostname === "127.0.0.1" &&
-    location.port === "11889" &&
-    port[1] === 10889;
+  const endpoint = privateEndpoint(location, port);
   const where = (url) =>
     `<label>OpenAI 兼容 Base URL${copy(url + "/v1")}</label><label>Anthropic 兼容 Base URL${copy(url)}</label>`;
   return (
-    section(
-      "私网与本机",
-      `<p>${local ? "以下地址按示例使用 SSH 本地端口 11888，请保持隧道窗口打开。" : "下方为网关主机的回环地址。异地设备请改用私有 HTTPS 地址或 SSH 转发端口。"}</p>${where("http://127.0.0.1:" + (local ? 11888 : port[0]))}`,
-    ) +
+    section("私网与本机", `<p>${endpoint.note}</p>${where(endpoint.url)}`) +
     section(
       "公网 API " + pill(host ? "策略已开启" : "已关闭", host ? "warn" : ""),
       `<p>只允许模型列表与推理接口，需具备公网权限的应用密钥。管理面板始终独立。关闭后将拒绝新的公网请求。</p>
