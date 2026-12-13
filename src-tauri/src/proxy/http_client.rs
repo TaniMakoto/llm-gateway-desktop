@@ -215,6 +215,20 @@ pub fn is_proxy_enabled() -> bool {
 
 /// 构建 HTTP 客户端
 fn build_client(proxy_url: Option<&str>) -> Result<Client, String> {
+    client_builder(proxy_url)?
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {e}"))
+}
+
+// A model-list request can carry custom credentials. Never replay them at a redirect target.
+pub(crate) fn model_list_client() -> Result<Client, String> {
+    client_builder(get_current_proxy_url().as_deref())?
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "Failed to build model list client".to_owned())
+}
+
+fn client_builder(proxy_url: Option<&str>) -> Result<reqwest::ClientBuilder, String> {
     let mut builder = Client::builder()
         // 全局先禁用 reqwest 的系统环境变量代理自动检测；下面只有在用户明确
         // 配置代理 URL 时才追加该唯一代理。
@@ -257,9 +271,7 @@ fn build_client(proxy_url: Option<&str>) -> Result<Client, String> {
         log::debug!("[GlobalProxy] No proxy configured: strict direct connection");
     }
 
-    builder
-        .build()
-        .map_err(|e| format!("Failed to build HTTP client: {e}"))
+    Ok(builder)
 }
 
 #[allow(dead_code)] // 空代理时已改为严格直连，此自环检测仅保留供参考与测试

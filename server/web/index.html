@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>LLM Gateway · 个人控制台</title>
+    <link rel="icon" href="/gateway.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <section id="welcome">
+      <form id="login" class="panel">
+        <img src="/gateway.svg" width="55" height="55" alt="" />
+        <h1>LLM Gateway</h1>
+        <p>登录个人控制台，管理模型路由和应用访问。</p>
+        <label
+          >管理密钥<input
+            id="token"
+            type="password"
+            autocomplete="current-password"
+            placeholder="admin_…"
+            required
+        /></label>
+        <button class="primary">进入控制台</button>
+        <small
+          >在服务器的
+          <code>admin.token</code>
+          文件中获取管理密钥。应用密钥仅用于调用模型。</small
+        >
+        <div id="error" role="alert"></div>
+      </form>
+    </section>
+    <div id="root" hidden>
+      <aside>
+        <div class="brand">
+          <img src="/gateway.svg" width="35" height="35" alt="" /><strong
+            >LLM Gateway</strong
+          >
+        </div>
+        <nav aria-label="主导航"></nav>
+        <div class="aside-foot">
+          <small id="version"></small
+          ><button data-act="logout">退出登录</button>
+        </div>
+      </aside>
+      <main>
+        <header>
+          <h1 id="title"></h1>
+          <div class="actions">
+            <small id="sync" role="status"></small
+            ><button data-act="refresh" aria-label="刷新" id="refresh"></button
+            ><button class="mobile" data-act="logout">退出</button>
+          </div>
+        </header>
+        <div id="view"></div>
+      </main>
+    </div>
+    <dialog aria-labelledby="modal-title"></dialog>
+    <div id="notice" role="status" hidden></div>
+  </body>
+</html>

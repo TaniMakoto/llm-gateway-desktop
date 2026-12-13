@@ -136,13 +136,13 @@ mod tests {
     use tempfile::TempDir;
 
     struct TempHome {
-        #[allow(dead_code)]
         dir: TempDir,
         original_home: Option<String>,
         #[cfg(windows)]
         original_local_app_data: Option<String>,
         original_userprofile: Option<String>,
         original_test_home: Option<String>,
+        original_hermes_home: Option<std::ffi::OsString>,
     }
 
     impl TempHome {
@@ -153,8 +153,11 @@ mod tests {
             let original_local_app_data = env::var("LOCALAPPDATA").ok();
             let original_userprofile = env::var("USERPROFILE").ok();
             let original_test_home = env::var("LLM_GATEWAY_TEST_HOME").ok();
+            let original_hermes_home = env::var_os("HERMES_HOME");
 
             env::set_var("HOME", dir.path());
+            // Hermes prefers HERMES_HOME (or LOCALAPPDATA on Windows) over HOME.
+            env::set_var("HERMES_HOME", dir.path().join(".hermes"));
             #[cfg(windows)]
             env::set_var("LOCALAPPDATA", dir.path().join("AppData").join("Local"));
             env::set_var("USERPROFILE", dir.path());
@@ -167,6 +170,7 @@ mod tests {
                 original_local_app_data,
                 original_userprofile,
                 original_test_home,
+                original_hermes_home,
             }
         }
     }
@@ -194,6 +198,10 @@ mod tests {
             match &self.original_test_home {
                 Some(value) => env::set_var("LLM_GATEWAY_TEST_HOME", value),
                 None => env::remove_var("LLM_GATEWAY_TEST_HOME"),
+            }
+            match &self.original_hermes_home {
+                Some(value) => env::set_var("HERMES_HOME", value),
+                None => env::remove_var("HERMES_HOME"),
             }
         }
     }
@@ -225,26 +233,10 @@ mod tests {
 
     fn with_test_home<T>(test: impl FnOnce(&AppState, &Path) -> T) -> T {
         let _guard = test_guard();
-        let temp = tempfile::tempdir().expect("tempdir");
-        let old_test_home = std::env::var_os("LLM_GATEWAY_TEST_HOME");
-        let old_home = std::env::var_os("HOME");
-        std::env::set_var("LLM_GATEWAY_TEST_HOME", temp.path());
-        std::env::set_var("HOME", temp.path());
-
+        let home = TempHome::new();
         let db = Arc::new(Database::memory().expect("in-memory database"));
         let state = AppState::new(db);
-        let result = test(&state, temp.path());
-
-        match old_test_home {
-            Some(value) => std::env::set_var("LLM_GATEWAY_TEST_HOME", value),
-            None => std::env::remove_var("LLM_GATEWAY_TEST_HOME"),
-        }
-        match old_home {
-            Some(value) => std::env::set_var("HOME", value),
-            None => std::env::remove_var("HOME"),
-        }
-
-        result
+        test(&state, home.dir.path())
     }
 
     fn codex_settings(base_url: &str, api_key: &str) -> Value {
@@ -1697,7 +1689,12 @@ requires_openai_auth = true
     #[test]
     #[serial]
     fn import_hermes_providers_from_live_updates_existing_provider_from_live() {
-        with_test_home(|state, _| {
+        with_test_home(|state, home| {
+            // Refuse to seed a live config even if path resolution later changes.
+            assert_eq!(
+                crate::hermes_config::get_hermes_config_path(),
+                home.join(".hermes").join("config.yaml")
+            );
             let provider = hermes_provider("existing-hermes");
             state
                 .db

@@ -1,0 +1,24 @@
+# Only the headless server sources belong in a build context.
+**
+!LICENSE
+!src-tauri/
+!src-tauri/build.rs
+!src-tauri/Cargo.toml
+!src-tauri/Cargo.lock
+!src-tauri/headless/
+!src-tauri/headless/Cargo.toml
+!src-tauri/headless/src/
+!src-tauri/headless/src/main.rs
+!src-tauri/src/
+!src-tauri/src/**
+!crates/
+!crates/gateway-core/
+!crates/gateway-core/Cargo.toml
+!crates/gateway-core/src/
+!crates/gateway-core/src/**
+!server/
+!server/web/
+!server/web/**
+!src/
+!src/assets/
+!src/assets/gateway.svg

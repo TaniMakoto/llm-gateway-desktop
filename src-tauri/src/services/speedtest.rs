@@ -129,7 +129,7 @@ impl SpeedtestService {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
 

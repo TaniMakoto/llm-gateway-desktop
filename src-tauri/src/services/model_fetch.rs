@@ -18,12 +18,109 @@ pub struct FetchedModel {
     pub id: String,
     pub owned_by: Option<String>,
     pub display_name: Option<String>,
+    #[serde(default)]
+    pub context_length: Option<u64>,
+    #[serde(default)]
+    pub max_output_tokens: Option<u64>,
+    #[serde(default)]
+    pub input_modalities: Vec<String>,
+    #[serde(default)]
+    pub reasoning_levels: Vec<String>,
+}
+
+// Some gateways describe an advertised model and its selected endpoint separately.
+// Respect the tighter positive limit. A zero/invalid placeholder is not a limit.
+fn limit(value: &Value, keys: &[&str]) -> Option<u64> {
+    keys.iter()
+        .filter_map(|path| {
+            let raw = value.pointer(path)?;
+            raw.as_u64().or_else(|| raw.as_str()?.trim().parse().ok())
+        })
+        .filter(|v| (1..=9_007_199_254_740_991).contains(v))
+        .min()
+}
+
+fn labels(value: &Value, paths: &[&str]) -> Vec<String> {
+    for path in paths {
+        let Some(items) = value.pointer(path).and_then(Value::as_array) else {
+            continue;
+        };
+        let mut result = Vec::new();
+        for item in items.iter().filter_map(Value::as_str) {
+            let label = item.trim().to_ascii_lowercase();
+            if !label.is_empty()
+                && label.len() <= 64
+                && !label.contains(char::is_control)
+                && !result.contains(&label)
+            {
+                result.push(label);
+            }
+        }
+        if !result.is_empty() {
+            return result;
+        }
+    }
+    Vec::new()
+}
+
+fn modalities(entry: &Value) -> Vec<String> {
+    let inputs = labels(
+        entry,
+        &[
+            "/input_modalities",
+            "/inputModalities",
+            "/supportedInputModalities",
+            "/supported_input_modalities",
+            "/architecture/input_modalities",
+            "/capabilities/input_modalities",
+        ],
+    );
+    if !inputs.is_empty() {
+        return inputs;
+    }
+    // Claude's Models API describes optional inputs as individual support flags.
+    let caps = &entry["capabilities"];
+    if caps["image_input"]["supported"].is_boolean() && caps["pdf_input"]["supported"].is_boolean()
+    {
+        let mut supported = vec!["text".to_owned()];
+        for kind in ["image", "pdf"] {
+            if caps[format!("{kind}_input")]["supported"] == true {
+                supported.push(kind.to_owned());
+            }
+        }
+        return supported;
+    }
+    Vec::new()
+}
+
+fn reasoning(entry: &Value) -> Vec<String> {
+    let values = labels(
+        entry,
+        &[
+            "/reasoning/levels",
+            "/thinking/levels",
+            "/reasoning_levels",
+            "/supported_reasoning_levels",
+            "/reasoningLevels",
+            "/supported_reasoning_efforts",
+            "/capabilities/reasoning_levels",
+        ],
+    );
+    if !values.is_empty() {
+        return values;
+    }
+    let effort = &entry["capabilities"]["effort"];
+    if effort["supported"] != true {
+        return Vec::new();
+    }
+    ["minimal", "low", "medium", "high", "xhigh", "max"]
+        .into_iter()
+        .filter(|level| effort[*level]["supported"] == true)
+        .map(str::to_owned)
+        .collect()
 }
 
 const FETCH_TIMEOUT_SECS: u64 = 15;
-
-/// 404/405 响应体截断长度：避免把几十 KB HTML 404 页整页保留到错误串里。
-const ERROR_BODY_MAX_CHARS: usize = 512;
 
 /// 已知的「Anthropic 协议兼容子路径」后缀；按长度降序，最长前缀优先匹配。
 /// baseURL 命中这些后缀时，候选列表会追加「剥离后缀再拼 /v1/models / /models」的版本。
@@ -81,11 +178,11 @@ pub async fn fetch_models_with_options(
     }
 
     let candidates = build_models_url_candidates(base_url, is_full_url, models_url_override)?;
-    let client = crate::proxy::http_client::get();
+    let client = crate::proxy::http_client::model_list_client()?;
     let mut last_err: Option<String> = None;
 
     for url in &candidates {
-        log::debug!("[ModelFetch] Trying endpoint: {url}");
+        log::debug!("[ModelFetch] Requesting provider model list");
         let headers = build_fetch_headers(
             api_key,
             auth_style,
@@ -93,7 +190,7 @@ pub async fn fetch_models_with_options(
             custom_headers,
             user_agent.as_ref(),
         )?;
-        let response = match client
+        let mut response = match client
             .get(url)
             .headers(headers)
             .timeout(Duration::from_secs(FETCH_TIMEOUT_SECS))
@@ -101,16 +198,25 @@ pub async fn fetch_models_with_options(
             .await
         {
             Ok(r) => r,
-            Err(e) => return Err(format!("Request failed: {e}")),
+            Err(e) => return Err(format!("Request failed: {}", e.without_url())),
         };
 
         let status = response.status();
 
         if status.is_success() {
-            let payload: Value = response
-                .json()
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response
+                .chunk()
                 .await
-                .map_err(|e| format!("Failed to parse response: {e}"))?;
+                .map_err(|_| "Incomplete model list")?
+            {
+                if bytes.len() + chunk.len() > 8 * 1024 * 1024 {
+                    return Err("Model list exceeds 8 MiB".to_owned());
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            let payload: Value =
+                serde_json::from_slice(&bytes).map_err(|_| "Invalid model list JSON")?;
             let mut models = parse_models_payload(&payload)?;
             models.sort_by(|a, b| a.id.cmp(&b.id));
             models.dedup_by(|a, b| a.id == b.id);
@@ -118,13 +224,11 @@ pub async fn fetch_models_with_options(
         }
 
         if status == StatusCode::NOT_FOUND || status == StatusCode::METHOD_NOT_ALLOWED {
-            let body = truncate_body(response.text().await.unwrap_or_default());
-            last_err = Some(format!("HTTP {status}: {body}"));
+            last_err = Some(format!("HTTP {status}"));
             continue;
         }
 
-        let body = truncate_body(response.text().await.unwrap_or_default());
-        return Err(format!("HTTP {status}: {body}"));
+        return Err(format!("HTTP {status}"));
     }
 
     Err(format!(
@@ -198,32 +302,59 @@ fn parse_models_payload(payload: &Value) -> Result<Vec<FetchedModel>, String> {
         .or_else(|| payload.as_array())
         .ok_or_else(|| "Model list response does not contain a data/models array".to_string())?;
 
-    let models = entries
-        .iter()
-        .filter_map(|entry| {
-            let id = entry.get("id").and_then(Value::as_str)?.trim();
-            if id.is_empty() {
-                return None;
-            }
-            Some(FetchedModel {
-                id: id.to_string(),
-                owned_by: entry
-                    .get("owned_by")
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string),
-                display_name: entry
-                    .get("display_name")
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string),
-            })
-        })
-        .collect::<Vec<_>>();
+    let models = entries.iter().filter_map(parse_model).collect::<Vec<_>>();
 
     if models.is_empty() {
         Err("Model list response contained no model IDs".to_string())
     } else {
         Ok(models)
     }
+}
+
+pub(crate) fn parse_model(entry: &Value) -> Option<FetchedModel> {
+    let id = entry
+        .get("id")
+        .and_then(Value::as_str)
+        .or_else(|| entry.get("name")?.as_str()?.strip_prefix("models/"))?
+        .trim();
+    if id.is_empty() {
+        return None;
+    }
+    Some(FetchedModel {
+        id: id.to_string(),
+        owned_by: entry
+            .get("owned_by")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        display_name: entry
+            .get("display_name")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        context_length: limit(
+            entry,
+            &[
+                "/context_length",
+                "/context_window",
+                "/inputTokenLimit",
+                "/contextLength",
+                "/max_input_tokens",
+                "/top_provider/context_length",
+            ],
+        ),
+        max_output_tokens: limit(
+            entry,
+            &[
+                "/max_output_tokens",
+                "/max_completion_tokens",
+                "/outputTokenLimit",
+                "/maxOutputTokens",
+                "/max_tokens",
+                "/top_provider/max_completion_tokens",
+            ],
+        ),
+        input_modalities: modalities(entry),
+        reasoning_levels: reasoning(entry),
+    })
 }
 
 /// 构造「模型列表端点」的候选 URL 列表
@@ -300,17 +431,6 @@ pub fn build_models_url_candidates(
     }
 
     Ok(unique)
-}
-
-/// 截断响应体到 [`ERROR_BODY_MAX_CHARS`] 字符，避免 HTML 404 页占用错误串。
-fn truncate_body(body: String) -> String {
-    if body.chars().count() <= ERROR_BODY_MAX_CHARS {
-        body
-    } else {
-        let mut s: String = body.chars().take(ERROR_BODY_MAX_CHARS).collect();
-        s.push('…');
-        s
-    }
 }
 
 /// 若 baseURL 以任一已知兼容子路径结尾，返回剥离后的剩余部分；否则 `None`。
@@ -553,6 +673,33 @@ mod tests {
     }
 
     #[test]
+    fn nested_limits_and_effort_flags_are_explicit_and_conservative() {
+        let rows = parse_models_payload(&serde_json::json!({"data":[
+            {"id":"router", "context_length":"100000", "top_provider":{"context_length":64000,
+             "max_completion_tokens":"8192"}, "architecture":{"input_modalities":["Text", "text", "Image"]},
+             "supported_parameters":["reasoning"]},
+            {"id":"claude", "max_input_tokens":200000, "max_tokens":16000, "capabilities":{
+             "effort":{"supported":true,"low":{"supported":true},"max":{"supported":false}},
+             "pdf_input":{"supported":true},"image_input":{"supported":false}}},
+            {"name":"models/flash", "inputTokenLimit":0, "outputTokenLimit":-1, "reasoning_levels":[" High "]},
+            {"id":"partial", "input_modalities":[], "architecture":{"input_modalities":["image"]}}
+        ]})).unwrap();
+        assert_eq!(rows[0].context_length, Some(64000));
+        assert_eq!(rows[0].max_output_tokens, Some(8192));
+        assert_eq!(rows[0].input_modalities, ["text", "image"]);
+        assert!(rows[0].reasoning_levels.is_empty());
+        assert_eq!(rows[1].context_length, Some(200000));
+        assert_eq!(rows[1].max_output_tokens, Some(16000));
+        assert_eq!(rows[1].reasoning_levels, ["low"]);
+        assert_eq!(rows[1].input_modalities, ["text", "pdf"]);
+        assert_eq!(rows[2].id, "flash");
+        assert_eq!(rows[2].context_length, None);
+        assert_eq!(rows[2].max_output_tokens, None);
+        assert_eq!(rows[2].reasoning_levels, ["high"]);
+        assert_eq!(rows[3].input_modalities, ["image"]);
+    }
+
+    #[test]
     fn test_parse_openai_models_response() {
         let payload = serde_json::json!({
             "object": "list",
@@ -566,6 +713,41 @@ mod tests {
         assert_eq!(data[0].id, "gpt-4");
         assert_eq!(data[0].owned_by.as_deref(), Some("openai"));
         assert_eq!(data[1].id, "claude-3-sonnet");
+    }
+
+    #[test]
+    fn test_parse_model_capability_metadata() {
+        let payload = serde_json::json!({
+            "data": [
+                {
+                    "id": "reasoning-model",
+                    "context_length": 1000000,
+                    "max_completion_tokens": "128000",
+                    "input_modalities": ["TEXT", "image"],
+                    "reasoning": {"levels": ["low", "medium", "high", "xhigh"]}
+                },
+                {
+                    "id": "gemini-shaped-model",
+                    "context_window": 2000000,
+                    "max_output_tokens": 65536,
+                    "supportedInputModalities": ["TEXT", "IMAGE", "AUDIO"],
+                    "thinking": {"levels": ["medium", "high"]}
+                }
+            ]
+        });
+
+        let data = parse_models_payload(&payload).unwrap();
+        assert_eq!(data[0].context_length, Some(1_000_000));
+        assert_eq!(data[0].max_output_tokens, Some(128_000));
+        assert_eq!(data[0].input_modalities, vec!["text", "image"]);
+        assert_eq!(
+            data[0].reasoning_levels,
+            vec!["low", "medium", "high", "xhigh"]
+        );
+        assert_eq!(data[1].context_length, Some(2_000_000));
+        assert_eq!(data[1].max_output_tokens, Some(65_536));
+        assert_eq!(data[1].input_modalities, vec!["text", "image", "audio"]);
+        assert_eq!(data[1].reasoning_levels, vec!["medium", "high"]);
     }
 
     #[test]

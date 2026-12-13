@@ -157,6 +157,36 @@ class MockHandler(BaseHTTPRequestHandler):
         text = f"mock chat reply: {prompt}"
         response_id = f"chatcmpl-{uuid.uuid4().hex[:16]}"
         created = int(time.time())
+        # Only the explicit smoke-test fixture triggers a synthetic tool call.
+        tools = payload.get("tools")
+        if (
+            isinstance(tools, list) and len(tools) == 1
+            and isinstance(tools[0], dict)
+            and isinstance(tools[0].get("function"), dict)
+            and tools[0]["function"].get("name") == "mock_echo"
+            and not any(isinstance(item, dict) and item.get("role") == "tool"
+                        for item in payload.get("messages") or [])
+        ):
+            call = {
+                "id": f"call_{uuid.uuid4().hex[:12]}",
+                "type": "function",
+                "function": {"name": "mock_echo", "arguments": json.dumps({"text": prompt})},
+            }
+            base = {"id": response_id, "created": created, "model": model}
+            usage = {"prompt_tokens": 4, "completion_tokens": 5, "total_tokens": 9}
+            message = {"role": "assistant", "tool_calls": [call]}
+            if payload.get("stream"):
+                self.begin_sse()
+                base["object"] = "chat.completion.chunk"
+                call["index"] = 0
+                self.write_sse({**base, "choices": [{"index": 0, "delta": message, "finish_reason": None}]})
+                self.write_sse({**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
+                                "usage": usage})
+                self.write_sse("[DONE]")
+            else:
+                self.send_json(200, {**base, "object": "chat.completion", "usage": usage,
+                                     "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls"}]})
+            return
 
         if payload.get("stream"):
             self.begin_sse()
@@ -328,7 +358,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     server = ThreadingHTTPServer((args.host, args.port), MockHandler)
-    print(f"Mock upstream listening at http://{args.host}:{args.port}")
+    print(f"Mock upstream listening at http://{args.host}:{server.server_port}", flush=True)
     print("Endpoints: /v1/chat/completions, /v1/responses, /v1/messages, /health")
     try:
         server.serve_forever()

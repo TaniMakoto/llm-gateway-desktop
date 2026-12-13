@@ -1,0 +1,15 @@
+{$PUBLIC_DOMAIN} {
+    @models path /v1/models /v1/messages /v1/chat/completions /v1/responses /v1/responses/compact
+    handle @models {
+        request_body {
+            max_size 16MB
+        }
+        reverse_proxy 127.0.0.1:{$GATEWAY_EDGE_PORT:10890} {
+            header_up X-Forwarded-Proto https
+            flush_interval -1
+        }
+    }
+    handle {
+        respond 404
+    }
+}

@@ -15,6 +15,7 @@ use crate::services::provider::{
 use serde_json::{json, Map, Value};
 use std::str::FromStr;
 use std::sync::Arc;
+#[cfg(feature = "desktop")]
 use tauri::Emitter;
 use tokio::sync::RwLock;
 
@@ -59,7 +60,7 @@ pub struct ProxyService {
     db: Arc<Database>,
     server: Arc<RwLock<Option<ProxyServer>>>,
     /// AppHandle，用于传递给 ProxyServer 以支持故障转移时的 UI 更新
-    app_handle: Arc<RwLock<Option<tauri::AppHandle>>>,
+    app_handle: Arc<RwLock<Option<crate::DesktopHandle>>>,
     switch_locks: SwitchLockManager,
 }
 
@@ -402,7 +403,8 @@ impl ProxyService {
     }
 
     /// 设置 AppHandle（在应用初始化时调用）
-    pub fn set_app_handle(&self, handle: tauri::AppHandle) {
+    #[cfg(feature = "desktop")]
+    pub fn set_app_handle(&self, handle: crate::DesktopHandle) {
         futures::executor::block_on(async {
             *self.app_handle.write().await = Some(handle);
         });
@@ -725,6 +727,7 @@ impl ProxyService {
                             &app, &provider,
                         )
                     {
+                        #[cfg(feature = "desktop")]
                         if let Some(handle) = self.app_handle.read().await.as_ref() {
                             let _ = handle.emit(
                                 "proxy-official-warning",
@@ -2314,6 +2317,46 @@ impl ProxyService {
             log::debug!("代理模式：{app_type} 已对齐到目标供应商 {provider_id}");
         }
         Ok(())
+    }
+
+    /// 获取运行中 Provider 的内存熔断器统计；代理未运行或尚未创建 breaker 时返回 None。
+    pub async fn get_circuit_breaker_stats(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+    ) -> Option<crate::proxy::CircuitBreakerStats> {
+        let server = self.server.read().await;
+        match server.as_ref() {
+            Some(server) => server.get_circuit_breaker_stats(provider_id, app_type).await,
+            None => None,
+        }
+    }
+
+    pub async fn get_provider_capacity_snapshot(
+        &self,
+        source_provider_id: &str,
+    ) -> (u32, u32, u32) {
+        let server = self.server.read().await;
+        match server.as_ref() {
+            Some(server) => server.get_provider_capacity_snapshot(source_provider_id),
+            None => (0, 0, 0),
+        }
+    }
+
+    pub async fn get_provider_cooldown_remaining_seconds(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+    ) -> Option<u64> {
+        let server = self.server.read().await;
+        match server.as_ref() {
+            Some(server) => {
+                server
+                    .get_provider_cooldown_remaining_seconds(provider_id, app_type)
+                    .await
+            }
+            None => None,
+        }
     }
 
     // ==================== Live 配置读写辅助方法 ====================

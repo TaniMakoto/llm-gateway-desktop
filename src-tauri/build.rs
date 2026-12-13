@@ -1,5 +1,36 @@
 fn main() {
+    #[cfg(feature = "desktop")]
     tauri_build::build();
+    // Make Tauri's existing resource object available to the GNU lib test harness.
+    #[cfg(feature = "desktop")]
+    if std::env::var("TARGET").is_ok_and(|target| target.ends_with("windows-gnu")) {
+        println!("cargo:rustc-link-search=native={}", std::env::var("OUT_DIR").unwrap());
+    }
+    println!("cargo:rerun-if-env-changed=GITHUB_SHA");
+    println!("cargo:rerun-if-env-changed=GATEWAY_BUILD_TIME");
+    println!("cargo:rerun-if-changed=../.git/HEAD");
+    let commit = std::env::var("GITHUB_SHA")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            std::process::Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .and_then(|output| String::from_utf8(output.stdout).ok())
+                .map(|value| value.trim().to_string())
+        })
+        .unwrap_or_else(|| "unknown".into());
+    let built_at = std::env::var("GATEWAY_BUILD_TIME").unwrap_or_else(|_| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            .to_string()
+    });
+    println!("cargo:rustc-env=GATEWAY_BUILD_COMMIT={commit}");
+    println!("cargo:rustc-env=GATEWAY_BUILD_TIME={built_at}");
 
     // Windows: Embed Common Controls v6 manifest for test binaries
     //
@@ -11,7 +42,9 @@ fn main() {
     // 1. Embeds the manifest into test binaries via /MANIFEST:EMBED
     // 2. Uses /MANIFEST:NO for the main binary to avoid duplicate resources
     //    (Tauri already handles manifest embedding for the app binary)
-    #[cfg(target_os = "windows")]
+    #[cfg(feature = "desktop")]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
     {
         let manifest_path = std::path::PathBuf::from(
             std::env::var("CARGO_MANIFEST_DIR").expect("missing CARGO_MANIFEST_DIR"),
