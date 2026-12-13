@@ -146,11 +146,17 @@ export function ProviderEditorModal({
         "fetch_gateway_provider_models",
         { request: { provider: input, apiFormat: modelsFetchFormat } },
       );
-      onChange((current) => ({
-        ...current,
-        cachedModels: result.models,
-        modelsFetchedAt: result.fetchedAt,
-      }));
+      onChange((current) =>
+        current.baseUrl.trim() !== input.baseUrl ||
+        current.modelsUrl !== input.modelsUrl ||
+        current.apiKey !== input.apiKey
+          ? current
+          : {
+              ...current,
+              cachedModels: result.models,
+              modelsFetchedAt: result.fetchedAt,
+            },
+      );
     } catch (e) {
       setError(String(e));
     } finally {
@@ -212,7 +218,12 @@ export function ProviderEditorModal({
                 className="input w-full font-mono text-[13px]"
                 value={provider.baseUrl}
                 onChange={(event) =>
-                  onChange({ ...provider, baseUrl: event.target.value })
+                  onChange({
+                    ...provider,
+                    baseUrl: event.target.value,
+                    cachedModels: [],
+                    modelsFetchedAt: null,
+                  })
                 }
                 placeholder="https://api.example.com/v1"
               />
@@ -225,7 +236,12 @@ export function ProviderEditorModal({
                   autoComplete="off"
                   value={provider.apiKey}
                   onChange={(event) =>
-                    onChange({ ...provider, apiKey: event.target.value })
+                    onChange({
+                      ...provider,
+                      apiKey: event.target.value,
+                      cachedModels: [],
+                      modelsFetchedAt: null,
+                    })
                   }
                   placeholder="sk-..."
                 />
@@ -253,7 +269,9 @@ export function ProviderEditorModal({
                     role="status"
                   >
                     {provider.cachedModels.length
-                      ? "已缓存 " + provider.cachedModels.length + " 个模型"
+                      ? "已缓存 " +
+                        provider.cachedModels.length +
+                        " 个模型，添加路由后自动识别能力"
                       : provider.modelsFetchedAt
                         ? "未获取到模型"
                         : addFirst
@@ -278,6 +296,7 @@ export function ProviderEditorModal({
                   </select>
                   <button
                     className="secondary-button"
+                    disabled={fetchingModels}
                     onClick={() => void onFetchModels()}
                   >
                     <RefreshCw
@@ -372,7 +391,12 @@ export function ProviderEditorModal({
                     className="input w-full font-mono"
                     value={provider.modelsUrl}
                     onChange={(event) =>
-                      onChange({ ...provider, modelsUrl: event.target.value })
+                      onChange({
+                        ...provider,
+                        modelsUrl: event.target.value,
+                        cachedModels: [],
+                        modelsFetchedAt: null,
+                      })
                     }
                     placeholder="留空时自动尝试 /v1/models"
                   />

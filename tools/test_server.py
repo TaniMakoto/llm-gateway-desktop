@@ -25,8 +25,19 @@ def main() -> None:
     binary = parser.parse_args().binary.resolve()
     os.environ["NO_PROXY"] = os.environ["no_proxy"] = "127.0.0.1,localhost"
     observed = []
+    model_requests = []
 
     class CheckUpstream(mock_upstream.MockHandler):
+        def do_GET(self):
+            model_requests.append(self.path)
+            if len(model_requests) == 1 and self.path == "/v1/models":
+                self.send_json(200, {"data": [{"id": "mock-chat", "context_length": 32000,
+                                              "architecture": {"input_modalities": ["text"]}}]})
+            else:
+                self.send_response(302)
+                self.send_header("Location", "/must-not-follow")
+                self.end_headers()
+
         def do_POST(self):
             observed.append({k.lower(): v for k, v in self.headers.items()})
             super().do_POST()
@@ -127,6 +138,42 @@ def main() -> None:
             provider["baseUrl"] = original
             manage("providers", change, 204)
             print("PASS  no key disclosure, stale writes and credential reuse blocked")
+
+            def capabilities():
+                return manage("state?capabilities=true")
+
+            before = capabilities()
+            assert before["capabilities"][0]["routes"][0]["sources"]["contextLength"] == "unknown"
+            refresh = dict(providerId=provider["id"], revision=before["revision"])
+            request(admin, "/manage/refresh-models", 401, private, refresh)
+            request(api, "/manage/refresh-models", 404, private, refresh)
+            assert not model_requests
+            manage("refresh-models", refresh, 204)
+            manage("refresh-models", refresh, 409)
+            refreshed = capabilities()
+            assert refreshed["capabilities"][0]["effective"]["contextLength"] == 32000
+            assert refreshed["capabilities"][0]["routes"][0]["sources"]["inputModalities"] == "upstream"
+            assert "fixture-upstream" not in json.dumps(refreshed)
+            manage("refresh-models", dict(refresh, revision=refreshed["revision"]), 400)
+            assert model_requests == ["/v1/models", "/v1/models"]
+            edit = dict(canonicalModel="mock-chat", revision=refreshed["revision"],
+                        metadata={"contextLength": 64000, "maxOutputTokens": 4000})
+            request(admin, "/manage/capabilities", 401, private, edit)
+            request(edge, "/manage/capabilities", 404, public, edit)
+            manage("capabilities", dict(edit, metadata={"contextLength": 0}), 400)
+            manage("capabilities", dict(edit, canonicalModel="missing"), 400)
+            manage("capabilities", edit, 204)
+            manage("capabilities", edit, 409)
+            changed = capabilities()
+            route = changed["capabilities"][0]["routes"][0]
+            assert route["conflicts"] == ["contextLength"] and route["sources"]["maxOutputTokens"] == "manual"
+            model_info = request(api, "/v1/models", 200, private)["data"][0]
+            assert model_info["context_length"] == 32000 and model_info["max_output_tokens"] == 4000
+            assert "sources" not in model_info and "upstream" not in model_info
+            manage("capabilities", dict(edit, metadata={}, revision=changed["revision"]), 204)
+            assert capabilities()["overrides"] == {}
+            assert "max_output_tokens" not in request(api, "/v1/models", 200, private)["data"][0]
+            print("PASS  capability recognition, conflicts, admin-only refresh, revision and reset")
 
             proxy = {"Host": "api.example.org", "X-Forwarded-Proto": "https"}
             request(edge, "/v1/models", 404, public, headers=proxy)

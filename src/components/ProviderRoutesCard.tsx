@@ -1,5 +1,6 @@
-import { useEffect, useId, useMemo, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { useId } from "react";
+import type { CapabilityRoute } from "@/gateway/capabilities";
+import { CapabilityDetails, CapabilityValues } from "./CapabilityDetails";
 import {
   ChevronDown,
   ChevronRight,
@@ -12,27 +13,17 @@ import {
 import { cn } from "@/lib/utils";
 import type {
   ApiFormat,
-  ModelCapabilityResolution,
   ModelMetadata,
   GatewayProvider,
   ProviderModel,
   ProviderRuntimeStatus,
-  CachedModel,
 } from "@/gateway/types";
-import {
-  formatLabels,
-  COMMON_REASONING_LEVELS,
-  COMMON_MODALITIES,
-  firstNonEmptyList,
-  hasMetadataValues,
-  conservativeLimit,
-  conservativeListCapability,
-  formatTokenLimit,
-} from "@/gateway/helpers";
+import { formatLabels, hasMetadataValues } from "@/gateway/helpers";
 import { validateModel } from "@/gateway/connection";
 
 export function ProviderRoutesCard({
   provider,
+  routes,
   modelRegistryOverrides,
   onPatchModelRegistryOverride,
   runtime,
@@ -50,6 +41,7 @@ export function ProviderRoutesCard({
   onTestModel,
 }: {
   provider: GatewayProvider;
+  routes: CapabilityRoute[];
   modelRegistryOverrides: Record<string, ModelMetadata>;
   onPatchModelRegistryOverride: (
     canonicalModel: string,
@@ -197,7 +189,12 @@ export function ProviderRoutesCard({
                   model={model}
                   listId={listId}
                   issue={validateModel(model, provider)}
-                  cachedModels={provider.cachedModels ?? []}
+                  route={routes.find(
+                    (r) =>
+                      r.modelIndex === index &&
+                      r.model === model.upstreamModel.trim() &&
+                      r.apiFormat === model.apiFormat,
+                  )}
                   modelRegistryOverrides={modelRegistryOverrides}
                   onPatchModelRegistryOverride={onPatchModelRegistryOverride}
                   onPatch={(patch) => onPatchModel(index, patch)}
@@ -228,7 +225,7 @@ function ModelRow({
   model,
   issue,
   listId,
-  cachedModels,
+  route,
   modelRegistryOverrides,
   onPatchModelRegistryOverride,
   onPatch,
@@ -238,7 +235,7 @@ function ModelRow({
   model: ProviderModel;
   issue: string | null;
   listId: string;
-  cachedModels: CachedModel[];
+  route?: CapabilityRoute;
   modelRegistryOverrides: Record<string, ModelMetadata>;
   onPatchModelRegistryOverride: (
     canonicalModel: string,
@@ -248,133 +245,6 @@ function ModelRow({
   onRemove: () => void;
   onTest: () => void;
 }) {
-  const [registryCapability, setRegistryCapability] =
-    useState<ModelCapabilityResolution | null>(null);
-  const [showMetadataOverride, setShowMetadataOverride] = useState(false);
-  const cachedMetadata = useMemo(
-    () =>
-      cachedModels.find((item) => item.id === model.upstreamModel.trim())
-        ?.metadata,
-    [cachedModels, model.upstreamModel],
-  );
-
-  useEffect(() => {
-    const modelId = model.upstreamModel.trim();
-    if (!modelId) {
-      setRegistryCapability(null);
-      return;
-    }
-    setRegistryCapability(null);
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      void invoke<ModelCapabilityResolution>(
-        "resolve_gateway_model_capabilities",
-        {
-          request: { modelId, apiFormat: model.apiFormat },
-        },
-      )
-        .then((result) => {
-          if (!cancelled) setRegistryCapability(result);
-        })
-        .catch(() => {
-          if (!cancelled) setRegistryCapability(null);
-        });
-    }, 180);
-    return () => {
-      window.clearTimeout(timer);
-      cancelled = true;
-    };
-  }, [model.upstreamModel, model.apiFormat]);
-
-  const canonicalModel = registryCapability?.canonicalModel ?? "";
-  const globalOverride = canonicalModel
-    ? modelRegistryOverrides[canonicalModel]
-    : undefined;
-  const globalAutoMetadata: ModelMetadata = {
-    contextLength:
-      registryCapability?.metadata.contextLength ??
-      cachedMetadata?.contextLength ??
-      null,
-    maxOutputTokens:
-      registryCapability?.metadata.maxOutputTokens ??
-      cachedMetadata?.maxOutputTokens ??
-      null,
-    inputModalities: firstNonEmptyList(
-      registryCapability?.metadata.inputModalities,
-      cachedMetadata?.inputModalities,
-    ),
-    reasoningLevels: firstNonEmptyList(
-      registryCapability?.metadata.reasoningLevels,
-      cachedMetadata?.reasoningLevels,
-    ),
-  };
-  const registryOrGlobalMetadata: ModelMetadata = {
-    contextLength:
-      globalOverride?.contextLength ?? globalAutoMetadata.contextLength,
-    maxOutputTokens:
-      globalOverride?.maxOutputTokens ?? globalAutoMetadata.maxOutputTokens,
-    inputModalities: firstNonEmptyList(
-      globalOverride?.inputModalities,
-      globalAutoMetadata.inputModalities,
-    ),
-    reasoningLevels: firstNonEmptyList(
-      globalOverride?.reasoningLevels,
-      globalAutoMetadata.reasoningLevels,
-    ),
-  };
-
-  const effectiveMetadata: ModelMetadata = {
-    contextLength: conservativeLimit(
-      model.metadata?.contextLength,
-      cachedMetadata?.contextLength,
-      registryOrGlobalMetadata.contextLength,
-    ),
-    maxOutputTokens: conservativeLimit(
-      model.metadata?.maxOutputTokens,
-      cachedMetadata?.maxOutputTokens,
-      registryOrGlobalMetadata.maxOutputTokens,
-    ),
-    inputModalities: conservativeListCapability(
-      model.metadata?.inputModalities,
-      cachedMetadata?.inputModalities,
-      registryOrGlobalMetadata.inputModalities,
-    ),
-    // Match the Rust merge order. A provider can use a different wire enum
-    // from the registry (for example "max" instead of "xhigh").
-    reasoningLevels: firstNonEmptyList(
-      model.metadata?.reasoningLevels,
-      cachedMetadata?.reasoningLevels,
-      registryOrGlobalMetadata.reasoningLevels,
-    ),
-  };
-  const legacyRouteOverrideActive = hasMetadataValues(model.metadata);
-  const globalOverrideActive = hasMetadataValues(globalOverride);
-  const capabilityKnown = hasMetadataValues(effectiveMetadata);
-  const capabilitySource = legacyRouteOverrideActive
-    ? "旧路由覆盖"
-    : globalOverrideActive
-      ? "全局覆盖"
-      : hasMetadataValues(cachedMetadata)
-        ? "自动（上游 / Registry）"
-        : registryCapability?.source === "registry"
-          ? "Registry"
-          : "未知";
-  const reasoningChoices = Array.from(
-    new Set([
-      ...COMMON_REASONING_LEVELS,
-      ...(effectiveMetadata.reasoningLevels ?? []),
-      ...(globalOverride?.reasoningLevels ?? []),
-    ]),
-  );
-
-  const patchGlobalMetadata = (patch: Partial<ModelMetadata>) => {
-    if (!canonicalModel) return;
-    onPatchModelRegistryOverride(canonicalModel, {
-      ...globalOverride,
-      ...patch,
-    });
-  };
-
   return (
     <div className="flex flex-wrap items-center gap-2 py-4 first:pt-0 last:pb-0">
       <div className="grid basis-full grid-cols-[1fr_1.15fr_1fr_auto] items-end gap-2">
@@ -479,181 +349,50 @@ function ModelRow({
           {issue}
         </div>
       )}
-      <div className="basis-full rounded-md bg-muted/60 px-3 py-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="text-[11px] font-medium text-muted-foreground">
-            模型能力
-          </div>
-          <span className="tag text-[10px]">{capabilitySource}</span>
-          {registryCapability?.canonicalModel && (
-            <span className="text-[10px] text-muted-foreground">
-              {registryCapability.canonicalModel}
-            </span>
-          )}
-          <button
-            className="ml-auto text-[11px] text-muted-foreground underline-offset-2 hover:underline"
-            onClick={() => setShowMetadataOverride((value) => !value)}
-          >
-            {showMetadataOverride ? "收起高级覆盖" : "高级覆盖"}
-          </button>
-        </div>
-
-        {capabilityKnown ? (
-          <div className="mt-2 flex flex-wrap gap-2 text-[11px]">
-            <span className="tag">
-              Context {formatTokenLimit(effectiveMetadata.contextLength)}
-            </span>
-            <span className="tag">
-              Max output {formatTokenLimit(effectiveMetadata.maxOutputTokens)}
-            </span>
-            {(effectiveMetadata.inputModalities ?? []).map((value) => (
-              <span key={`modality-${value}`} className="tag">
-                {value}
+      {route && (
+        <details className="group/route min-w-0 basis-full rounded-lg border bg-muted/30 px-3 py-2">
+          <summary className="cursor-pointer list-none">
+            <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-medium">模型能力</span>
+              <span className="tag">
+                {hasMetadataValues(route.local)
+                  ? "路由覆盖"
+                  : route.manual
+                    ? "全局覆盖"
+                    : hasMetadataValues(route.effective)
+                      ? "自动识别"
+                      : "待补全"}
               </span>
-            ))}
-            {(effectiveMetadata.reasoningLevels ?? []).length > 0 && (
-              <span className="flex flex-wrap items-center gap-1">
-                <span className="text-muted-foreground">Reasoning:</span>
-                {(effectiveMetadata.reasoningLevels ?? []).map((value) => (
-                  <span key={`reasoning-${value}`} className="tag">
-                    {value}
-                  </span>
-                ))}
-              </span>
-            )}
-            {registryCapability?.defaultReasoningLevel &&
-              (effectiveMetadata.reasoningLevels ?? []).includes(
-                registryCapability.defaultReasoningLevel,
-              ) && (
-                <span className="tag">
-                  默认 reasoning: {registryCapability.defaultReasoningLevel}
+              {route.conflicts.length > 0 && (
+                <span className="text-amber-800 dark:text-amber-300">
+                  来源有差异
                 </span>
               )}
+              <span className="ml-auto inline-flex items-center gap-1 text-primary">
+                查看来源
+                <ChevronDown className="h-3.5 w-3.5 group-open/route:rotate-180" />
+              </span>
+            </div>
+            <CapabilityValues
+              values={route.effective}
+              disjoint={
+                route.sources.inputModalities === "intersection" &&
+                !route.effective.inputModalities
+                  ? ["inputModalities"]
+                  : []
+              }
+            />
+          </summary>
+          <div className="mt-3 border-t pt-3">
+            <CapabilityDetails
+              route={route}
+              manual={modelRegistryOverrides[route.canonicalModel]}
+              onPatch={onPatchModelRegistryOverride}
+              onClearLocal={() => onPatch({ metadata: {} })}
+            />
           </div>
-        ) : null}
-
-        {showMetadataOverride && (
-          <div className="mt-3 space-y-3 rounded-md border bg-background p-3">
-            <div className="flex items-center justify-between gap-3">
-              <div className="text-[11px] text-muted-foreground">
-                模型 {canonicalModel || "（尚未识别）"}{" "}
-                的自定义能力将应用到所有供应商。
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {globalOverrideActive && canonicalModel && (
-                  <button
-                    className="secondary-button"
-                    onClick={() =>
-                      onPatchModelRegistryOverride(canonicalModel, null)
-                    }
-                  >
-                    清除全局覆盖
-                  </button>
-                )}
-                {legacyRouteOverrideActive && (
-                  <button
-                    className="secondary-button"
-                    onClick={() => onPatch({ metadata: {} })}
-                    title="旧版配置可能在每条路由保存 metadata；清除后改用全局 Registry"
-                  >
-                    清除旧路由覆盖
-                  </button>
-                )}
-              </div>
-            </div>
-            <div className="grid gap-2 md:grid-cols-2">
-              <input
-                className="input font-mono"
-                type="number"
-                min={1}
-                value={globalOverride?.contextLength ?? ""}
-                onChange={(event) => {
-                  const value = event.target.value.trim();
-                  patchGlobalMetadata({
-                    contextLength: value ? Number(value) : null,
-                  });
-                }}
-                placeholder={`Context；Registry ${formatTokenLimit(globalAutoMetadata.contextLength)}`}
-              />
-              <input
-                className="input font-mono"
-                type="number"
-                min={1}
-                value={globalOverride?.maxOutputTokens ?? ""}
-                onChange={(event) => {
-                  const value = event.target.value.trim();
-                  patchGlobalMetadata({
-                    maxOutputTokens: value ? Number(value) : null,
-                  });
-                }}
-                placeholder={`Max output；Registry ${formatTokenLimit(globalAutoMetadata.maxOutputTokens)}`}
-              />
-            </div>
-
-            <div>
-              <div className="mb-1 text-[11px] text-muted-foreground">
-                输入模态
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {COMMON_MODALITIES.map((value) => {
-                  const current = globalOverride?.inputModalities?.length
-                    ? globalOverride.inputModalities
-                    : (globalAutoMetadata.inputModalities ?? []);
-                  const active = current.includes(value);
-                  return (
-                    <button
-                      key={value}
-                      className={cn(
-                        "tag",
-                        active && "bg-primary text-primary-foreground",
-                      )}
-                      onClick={() => {
-                        const next = active
-                          ? current.filter((item) => item !== value)
-                          : [...current, value];
-                        patchGlobalMetadata({ inputModalities: next });
-                      }}
-                    >
-                      {value}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div>
-              <div className="mb-1 text-[11px] text-muted-foreground">
-                Reasoning 档位（无需手写）
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {reasoningChoices.map((value) => {
-                  const current = globalOverride?.reasoningLevels?.length
-                    ? globalOverride.reasoningLevels
-                    : (globalAutoMetadata.reasoningLevels ?? []);
-                  const active = current.includes(value);
-                  return (
-                    <button
-                      key={value}
-                      className={cn(
-                        "tag",
-                        active && "bg-primary text-primary-foreground",
-                      )}
-                      onClick={() => {
-                        const next = active
-                          ? current.filter((item) => item !== value)
-                          : [...current, value];
-                        patchGlobalMetadata({ reasoningLevels: next });
-                      }}
-                    >
-                      {value}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
+        </details>
+      )}
     </div>
   );
 }

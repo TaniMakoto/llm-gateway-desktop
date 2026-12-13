@@ -21,7 +21,7 @@ From the repository root on a Linux Docker host, run `docker compose up -d --bui
 - Priority, round-robin, weighted round-robin, and least-outstanding routing
 - Session affinity, rate-limit cooldowns, circuit breaking, and ordered failover
 - Per-provider concurrency limits and bounded queues
-- Central model capability registry and manual metadata overrides
+- Automatic model capability resolution, per-field sources, conflict checks, and optional advanced overrides
 - Direct/upstream and gateway test console with streaming text, reasoning, and usage
 - Optional request/response body recording for diagnostics (disabled by default)
 - OpenAI Chat Completions compatible endpoint
@@ -33,6 +33,14 @@ From the repository root on a Linux Docker host, run `docker compose up -d --bui
 - Revision-checked configuration saves with rollback on failed publication
 - Build version and commit identity in the desktop and gateway status
 - Windows, Linux, and macOS packaging with GitHub Actions
+
+### Inspect model capabilities
+
+Open **模型能力** on the desktop or the private web console. Expand an alias to compare context size, output limits, inputs and reasoning levels. The summary matches the capabilities advertised by `/v1/models` for enabled routes. Limits use the smallest known value across all eligible routes and lists use the intersection. A missing declaration on any eligible route suppresses that field. A conflict with no shared option is shown separately from missing information.
+
+The gateway checks the bundled catalog and cached upstream declarations automatically. **刷新上游** reads the saved provider’s model list on demand. It does not run an inference request. If a provider only returns IDs, unrecognized capabilities remain unknown. Desktop edits and refreshed data are drafts until saved. The web console applies changes immediately.
+
+Use **高级设置** to correct a canonical model across providers. Blank fields inherit automatic values. Upstream limits can still lower a manual limit, and an upstream reasoning enum takes precedence over the catalog spelling. Legacy per-route overrides take priority and can be cleared separately. If providers cannot support the same inputs or reasoning levels, consider separate aliases.
 
 ## Supported endpoints
 

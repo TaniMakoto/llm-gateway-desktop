@@ -50,38 +50,6 @@ export function firstNonEmptyList(
   return values.find((value) => (value?.length ?? 0) > 0) ?? [];
 }
 
-export function conservativeListCapability(
-  routeOverride: string[] | undefined,
-  provider: string[] | undefined,
-  registry: string[] | undefined,
-): string[] {
-  if ((routeOverride?.length ?? 0) > 0) return routeOverride ?? [];
-  const base = registry ?? [];
-  if ((provider?.length ?? 0) === 0) return base;
-  if (base.length === 0) return provider ?? [];
-  return base.filter((value) => provider?.includes(value));
-}
-
-export function conservativeLimit(
-  override: number | null | undefined,
-  provider: number | null | undefined,
-  registry: number | null | undefined,
-): number | null {
-  if (override != null) return override;
-  const known = [provider, registry].filter(
-    (value): value is number => typeof value === "number" && value > 0,
-  );
-  return known.length > 0 ? Math.min(...known) : null;
-}
-
-export function formatTokenLimit(value?: number | null): string {
-  if (!value) return "未知";
-  if (value >= 1_000_000)
-    return `${(value / 1_000_000).toFixed(2).replace(/\.00$/, "")}M`;
-  if (value >= 1_000) return `${Math.round(value / 1_000)}K`;
-  return String(value);
-}
-
 export function newId(prefix: string): string {
   const value =
     globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;

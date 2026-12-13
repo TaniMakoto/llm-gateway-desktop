@@ -172,7 +172,18 @@ async function update(action) {
     busy = false;
   }
 }
+view.oninput = (e) => {
+  if (e.target.id === "cap-search") {
+    capQuery = e.target.value;
+    $("#cap-results").innerHTML = capResults();
+  }
+};
 view.onchange = (e) => {
+  if (e.target.id === "cap-filter") {
+    capFilter = e.target.value;
+    $("#cap-results").innerHTML = capResults();
+    return;
+  }
   if (e.target.dataset.alias)
     update(() =>
       save(state.providers.map(clean), {
@@ -215,8 +226,58 @@ document.addEventListener("click", async (e) => {
   if (act === "page" || pages[act]) {
     version++;
     page = act === "page" ? id : act;
-    render();
+    if (page === "capabilities") {
+      view.innerHTML =
+        '<div class="panel" role="status">正在识别模型能力…</div>';
+      await update(async () => {});
+    } else render();
     window.scrollTo(0, 0);
+    return;
+  }
+  if (act === "capReset") {
+    for (const input of modal.querySelectorAll("#cap-inputs input"))
+      input.value = "";
+    $("#modal-error").textContent = "";
+    return;
+  }
+  if (act === "capSync") {
+    const provider = state.providers[+id];
+    b.disabled = true;
+    b.textContent = "正在读取…";
+    await update(async () => {
+      await api("refresh-models", "POST", {
+        revision: state.revision,
+        providerId: provider.id,
+      });
+      notify("已更新该供应商的模型列表，覆盖设置已保留");
+    });
+    return;
+  }
+  if (act === "capEdit" || act === "clearLocal") {
+    const [aliasIndex, routeIndex] = id.split("-").map(Number);
+    const route = state.capabilities[aliasIndex].routes[routeIndex];
+    if (act === "capEdit") capEdit(route.canonicalModel, route);
+    else
+      dialog(
+        "清除路由覆盖",
+        `<p>仅清除 ${esc(route.providerName)} 的 ${esc(route.model)} 这条线路的覆盖。保留全局设置。</p>`,
+        "确认清除",
+        () => {
+          const list = state.providers.map((p) => ({
+            ...clean(p),
+            models: p.models.map((m) => ({ ...m })),
+          }));
+          list.find((p) => p.id === route.providerId).models[
+            route.modelIndex
+          ].metadata = {};
+          return save(list);
+        },
+        true,
+      );
+    return;
+  }
+  if (act === "unusedOverride") {
+    capEdit(Object.keys(state.overrides)[+id]);
     return;
   }
   if (act === "newKey") newKey();

@@ -614,7 +614,7 @@ footer {
     display: inline-flex;
   }
   nav {
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: 0;
   }
   nav button {
@@ -768,5 +768,172 @@ footer {
 @media (max-width: 410px) {
   #sync {
     display: none;
+  }
+}
+
+/* Model capability comparison */
+.cap-search,
+#cap-inputs,
+#cap-results,
+.cap-metrics,
+.cap-line {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.cap-tools p,
+.cap-card p {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 10px 0 16px;
+}
+.cap-search {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+#cap-inputs {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 14px 0;
+}
+#cap-inputs label {
+  margin: 0;
+  min-width: 0;
+}
+#cap-inputs input,
+.cap-search input {
+  min-width: 0;
+  width: 100%;
+}
+.cap-card,
+.cap-route,
+#cap-results {
+  overflow-wrap: anywhere;
+}
+.cap-card summary {
+  list-style: none;
+  cursor: pointer;
+}
+.cap-card summary::-webkit-details-marker {
+  display: none;
+}
+.cap-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.cap-heading strong {
+  font:
+    650 15px/1.4 ui-monospace,
+    monospace;
+}
+.cap-expand {
+  margin-left: auto;
+  color: var(--brand);
+  font-size: 12px;
+}
+.cap-expand::after {
+  content: "⌄";
+  display: inline-block;
+  margin-left: 6px;
+}
+.cap-card[open] .cap-expand::after {
+  transform: rotate(180deg);
+}
+.cap-card[open] {
+  border-color: color-mix(in srgb, var(--brand) 42%, var(--line));
+}
+.cap-metrics {
+  grid-template-columns: 1fr 1fr 1.3fr 1.8fr;
+  margin-top: 14px;
+}
+.cap-metrics span {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+}
+.cap-metrics b,
+.cap-line strong {
+  font-weight: 600;
+  font-size: 13px;
+}
+.cap-route {
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+  margin-top: 18px;
+}
+.cap-route h3 {
+  font-size: 14px;
+  margin: 0;
+}
+.cap-trace {
+  margin: 12px 0;
+  padding: 0 12px;
+  background: var(--bg);
+  border-radius: 11px;
+}
+.cap-line {
+  grid-template-columns: 76px minmax(0, 1fr) auto;
+  padding: 11px 0;
+  align-items: center;
+  font-size: 12px;
+  gap: 6px 12px;
+}
+.cap-line + .cap-line {
+  border-top: 1px solid var(--line);
+}
+.cap-line small {
+  color: var(--brand);
+  font-size: 12px;
+}
+.cap-proof {
+  grid-column: 2/-1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 18px;
+  color: var(--muted);
+}
+.cap-card .cap-note {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--gold);
+  color: var(--warn);
+  margin: 14px 0;
+}
+.differs > span {
+  color: var(--warn);
+  font-weight: 600;
+}
+.cap-route .actions {
+  flex-wrap: wrap;
+}
+@media (max-width: 680px) {
+  .cap-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #cap-inputs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .cap-line {
+    grid-template-columns: 60px minmax(0, 1fr) auto;
+    gap: 6px;
+  }
+  .cap-proof {
+    grid-column: 1/-1;
+  }
+  .cap-search {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .cap-heading strong {
+    width: 100%;
+  }
+  .cap-heading .cap-expand {
+    font-size: 12px;
+  }
+  .cap-route .row button {
+    font-size: 13px;
+  }
+  nav button {
+    min-width: 0;
   }
 }

@@ -10,6 +10,7 @@ const esc = (value) =>
 const pages = {
   overview: "运行概览",
   providers: "供应商与路由",
+  capabilities: "模型能力",
   keys: "应用密钥",
   access: "接入与公网",
 };
@@ -27,6 +28,7 @@ const paths = {
   overview: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
   providers:
     "M5 5h14a2 2 0 0 1 2 2v3H3V7a2 2 0 0 1 2-2ZM3 14h18v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM7 7.5h.1M7 16.5h.1",
+  capabilities: "m12 3 10 5-10 5L2 8l10-5ZM2 12l10 5 10-5M2 16l10 5 10-5",
   keys: "M14 14a6 6 0 1 0-4-4l-7 7v4h4v-3h3v-2l2-2z M16 8h.1",
   access: "M12 3l8 3v6q0 6-8 10-8-4-8-10V6zM8 12l3 3 5-6",
   refresh: "M20 10a8 8 0 1 0-.8 6M20 4v6h-6",
@@ -100,6 +102,8 @@ async function api(path, method = "GET", body) {
 function logout() {
   token = "";
   state = null;
+  capQuery = "";
+  capFilter = "all";
   version++;
   modal.close();
   modal.replaceChildren();
@@ -119,7 +123,9 @@ function notify(text) {
 }
 async function load() {
   const turn = ++version;
-  const next = await api("state");
+  const next = await api(
+    page === "capabilities" ? "state?capabilities=true" : "state",
+  );
   if (turn !== version || !token) return;
   state = next;
   $("#welcome").hidden = true;
@@ -291,6 +297,7 @@ function providers() {
     .join("");
   return (
     `<div class="row wrap"><small>相同别名构成备选线路。优先级模式按下方顺序尝试。${state.overrideCount ? " 已加载 " + state.overrideCount + " 组模型能力覆盖。" : ""}</small>` +
+    btn("capabilities", "查看模型能力") +
     btn("newProvider", icon("add") + "添加供应商", "primary") +
     "</div>" +
     (entries ||
@@ -376,5 +383,18 @@ function render() {
   $("#title").textContent = pages[page];
   for (const b of document.querySelectorAll("nav button"))
     b.classList.toggle("selected", b.dataset.id === page);
-  view.innerHTML = { overview, providers, keys, access }[page]();
+  const expanded =
+    page === "capabilities"
+      ? new Set(
+          Array.from(
+            view.querySelectorAll(".cap-card[open]"),
+            (el) => el.dataset.modelAlias,
+          ),
+        )
+      : null;
+  view.innerHTML = { overview, providers, capabilities, keys, access }[page]();
+  if (expanded?.size) {
+    for (const el of view.querySelectorAll(".cap-card"))
+      el.open = expanded.has(el.dataset.modelAlias);
+  }
 }

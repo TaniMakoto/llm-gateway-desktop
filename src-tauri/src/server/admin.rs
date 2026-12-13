@@ -1,11 +1,11 @@
 //! The management listener never routes model traffic. No cookies, CORS, or
 //! secret-bearing URLs. The browser keeps the admin capability in memory.
-use super::{ingress, keys, ApiError, ApiResult, Shared};
+use super::{ingress, keys, ApiError, ApiResult, Gateway, Shared};
 use crate::gateway::{
     self, GatewayConfig, GatewayProvider, GatewayProviderModel, GatewayRoutingPolicy,
 };
 use axum::{
-    extract::{DefaultBodyLimit, Path, Request, State},
+    extract::{DefaultBodyLimit, Path, Query, Request, State},
     http::{header, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{Html, Response},
@@ -24,6 +24,8 @@ pub(super) fn router(svc: Shared) -> Router {
         .route("/keys/:id", delete(revoke))
         .route("/access", post(toggle))
         .route("/providers", post(save_providers))
+        .route("/capabilities", post(save_override))
+        .route("/refresh-models", post(refresh_models))
         .route_layer(middleware::from_fn_with_state(svc.clone(), authenticate))
         .layer(DefaultBodyLimit::max(512 * 1024));
     Router::new()
@@ -39,6 +41,8 @@ pub(super) fn router(svc: Shared) -> Router {
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     concat!(
                         include_str!("../../../server/web/app.js"),
+                        "\n",
+                        include_str!("../../../server/web/capabilities.js"),
                         "\n",
                         include_str!("../../../server/web/actions.js")
                     ),
@@ -91,7 +95,13 @@ async fn authenticate(State(svc): State<Shared>, req: Request, next: Next) -> Ap
     Ok(next.run(req).await)
 }
 
-async fn snapshot(State(svc): State<Shared>) -> ApiResult<Json<Value>> {
+#[derive(Deserialize)]
+struct View {
+    #[serde(default)]
+    capabilities: bool,
+}
+
+async fn snapshot(State(svc): State<Shared>, Query(view): Query<View>) -> ApiResult<Json<Value>> {
     let config = gateway::load_config(&svc.app.db).map_err(|_| ApiError::internal())?;
     let providers: Vec<_> = config
         .providers
@@ -113,6 +123,10 @@ async fn snapshot(State(svc): State<Shared>) -> ApiResult<Json<Value>> {
         "revision": config.revision,
         "policies": config.routing_policies,
         "overrideCount": config.model_registry_overrides.len(),
+        "capabilities": view.capabilities.then(|| gateway::capabilities::report(
+            &config.providers, &config.model_registry_overrides
+        )),
+        "overrides": view.capabilities.then_some(&config.model_registry_overrides),
         "status": {
             "success_requests": status.success_requests,
             "failed_requests": status.failed_requests,
@@ -215,12 +229,6 @@ pub(super) fn check_provider(p: &mut GatewayProvider, inactive_http: bool) -> Ap
 }
 
 fn update(mut config: GatewayConfig, change: Change) -> ApiResult<GatewayConfig> {
-    if change.revision != config.revision {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "其他页面已修改配置，请刷新后再试".into(),
-        ));
-    }
     let mut providers = Vec::new();
     for input in change.providers {
         let base_url = input.base_url.trim().trim_end_matches('/');
@@ -254,6 +262,10 @@ fn update(mut config: GatewayConfig, change: Change) -> ApiResult<GatewayConfig>
             .map_err(|_| ApiError::bad("供应商配置有误"))?
         };
         if let Some(key) = key {
+            if provider.api_key != key {
+                provider.cached_models.clear();
+                provider.models_fetched_at = None;
+            }
             provider.api_key = key.to_owned();
         }
         provider.name = input.name.trim().to_owned();
@@ -272,9 +284,7 @@ fn update(mut config: GatewayConfig, change: Change) -> ApiResult<GatewayConfig>
             .iter()
             .any(|p| p.models.iter().any(|m| m.alias.trim() == alias))
     });
-    let normalized = gateway::normalize_config(config);
-    gateway::validate_config(&normalized).map_err(|e| ApiError::bad(&e))?;
-    Ok(normalized)
+    Ok(config)
 }
 
 async fn save_providers(
@@ -282,10 +292,157 @@ async fn save_providers(
     Json(change): Json<Change>,
 ) -> ApiResult<StatusCode> {
     let _guard = svc.edits.lock().await;
+    let config = current(&svc, change.revision)?;
+    commit(&svc, update(config, change)?).await
+}
+
+fn current(svc: &Gateway, revision: u64) -> ApiResult<GatewayConfig> {
     let config = gateway::load_config(&svc.app.db).map_err(|_| ApiError::internal())?;
-    let new = update(config, change)?;
-    gateway::configuration::save(&svc.app, new)
+    if config.revision != revision {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "配置已更新，请刷新后再试".into(),
+        ));
+    }
+    Ok(config)
+}
+
+async fn commit(svc: &Gateway, config: GatewayConfig) -> ApiResult<StatusCode> {
+    let normalized = gateway::normalize_config(config);
+    gateway::validate_config(&normalized).map_err(|e| ApiError::bad(&e))?;
+    gateway::configuration::save(&svc.app, normalized)
         .await
         .map_err(|_| ApiError::internal())?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OverrideChange {
+    revision: u64,
+    canonical_model: String,
+    metadata: Value,
+}
+
+async fn save_override(
+    State(svc): State<Shared>,
+    Json(change): Json<OverrideChange>,
+) -> ApiResult<StatusCode> {
+    let _guard = svc.edits.lock().await;
+    let mut config = current(&svc, change.revision)?;
+    let key = change.canonical_model;
+    if key.is_empty()
+        || !(config.model_registry_overrides.contains_key(&key)
+            || config
+                .providers
+                .iter()
+                .flat_map(|p| &p.models)
+                .any(|m| crate::model_capabilities::canonical_model_key(&m.upstream_model) == key))
+    {
+        return Err(ApiError::bad("该模型不在当前配置中"));
+    }
+    let invalid = || ApiError::bad("请检查能力字段，长度必须为正整数，列表中不能有空项");
+    let obj = change.metadata.as_object().ok_or_else(invalid)?;
+    if obj.keys().any(|field| {
+        !matches!(
+            field.as_str(),
+            "contextLength" | "maxOutputTokens" | "inputModalities" | "reasoningLevels"
+        )
+    }) {
+        return Err(invalid());
+    }
+    let meta: gateway::GatewayModelMetadata =
+        serde_json::from_value(change.metadata).map_err(|_| invalid())?;
+    if [meta.context_length, meta.max_output_tokens]
+        .into_iter()
+        .flatten()
+        .any(|n| !(1..=9_007_199_254_740_991).contains(&n))
+        || [&meta.input_modalities, &meta.reasoning_levels]
+            .iter()
+            .any(|list| {
+                list.len() > 64
+                    || list.iter().any(|item| {
+                        item.trim().is_empty() || item.len() > 64 || item.contains(char::is_control)
+                    })
+            })
+    {
+        return Err(invalid());
+    }
+    if meta.context_length.is_none()
+        && meta.max_output_tokens.is_none()
+        && meta.input_modalities.is_empty()
+        && meta.reasoning_levels.is_empty()
+    {
+        config.model_registry_overrides.remove(&key);
+    } else {
+        config.model_registry_overrides.insert(key, meta);
+    }
+    commit(&svc, config).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RefreshModels {
+    revision: u64,
+    provider_id: String,
+}
+
+async fn refresh_models(
+    State(svc): State<Shared>,
+    Json(change): Json<RefreshModels>,
+) -> ApiResult<StatusCode> {
+    let provider = current(&svc, change.revision)?
+        .providers
+        .into_iter()
+        .find(|p| p.id == change.provider_id)
+        .ok_or_else(|| ApiError::bad("找不到供应商"))?;
+    // The browser supplies only a provider ID. Never forward stored secrets to
+    // an arbitrary endpoint supplied by the client or to an imported HTTP URL.
+    let invalid = || ApiError::bad("请使用与供应商同源的 HTTPS 模型列表地址");
+    let base = url::Url::parse(&provider.base_url).map_err(|_| invalid())?;
+    let mock =
+        cfg!(debug_assertions) && base.host_str() == Some("127.0.0.1") && base.scheme() == "http";
+    if base.scheme() != "https" && !mock {
+        return Err(invalid());
+    }
+    if !provider.models_url.is_empty() {
+        let url = url::Url::parse(&provider.models_url).map_err(|_| invalid())?;
+        if url.origin() != base.origin() || !url.username().is_empty() || url.password().is_some() {
+            return Err(invalid());
+        }
+    }
+    let api_format = provider
+        .models
+        .iter()
+        .find(|m| m.enabled)
+        .or_else(|| provider.models.first())
+        .map(|m| m.api_format);
+    let fetched = gateway::fetch_gateway_provider_models(gateway::FetchProviderModelsRequest {
+        provider,
+        api_format,
+    })
+    .await
+    .map_err(|_| ApiError::bad("无法读取上游模型列表，已保留原缓存。请检查地址、密钥和协议"))?;
+
+    // No edit lock during network I/O. A concurrent edit invalidates this response.
+    let _guard = svc.edits.lock().await;
+    let mut config = current(&svc, change.revision)?;
+    let provider = config
+        .providers
+        .iter_mut()
+        .find(|p| p.id == change.provider_id)
+        .ok_or_else(|| ApiError::bad("找不到供应商"))?;
+    if !provider.models.is_empty()
+        && !provider.models.iter().any(|m| {
+            fetched
+                .models
+                .iter()
+                .any(|item| item.id == m.upstream_model)
+        })
+    {
+        return Err(ApiError::bad("模型列表没有匹配的路由，已保留原缓存"));
+    }
+    provider.cached_models = fetched.models;
+    provider.models_fetched_at = Some(fetched.fetched_at);
+    commit(&svc, config).await
 }

@@ -52,28 +52,53 @@ pub(crate) struct RegistryCatalogModel {
 }
 
 pub(crate) fn registry_catalog_models(api_format: Option<&str>) -> Vec<RegistryCatalogModel> {
-    registry_file()
+    let curated = registry_file();
+    let ids = curated
         .models
         .iter()
-        .filter_map(|entry| {
-            let canonical_model = entry.ids.first()?.clone();
-            let reasoning_levels = api_format
-                .and_then(|format| entry.protocol_reasoning_levels.get(format))
-                .cloned()
-                .unwrap_or_else(|| entry.reasoning_levels.clone());
+        .flat_map(|entry| entry.ids.iter().map(String::as_str))
+        .chain(curated.text_only_models.iter().map(String::as_str))
+        .chain(crate::proxy::reasoning_policy::catalog_rows().filter_map(|row| row["id"].as_str()));
+    // Distinct IDs in one catalog row need their own editor if their override keys differ.
+    let mut groups = std::collections::BTreeMap::<String, Vec<String>>::new();
+    for id in ids {
+        let names = groups.entry(canonical_model_key(id)).or_default();
+        if !names.iter().any(|name| name == id) {
+            names.push(id.to_owned());
+        }
+    }
+    groups
+        .into_iter()
+        .filter_map(|(canonical_model, ids)| {
+            let capabilities = gateway_model_capabilities(&canonical_model, api_format)
+                .or_else(|| gateway_model_capabilities(ids.first()?, api_format))?;
             Some(RegistryCatalogModel {
                 canonical_model,
-                ids: entry.ids.clone(),
-                capabilities: RegistryModelCapabilities {
-                    context_length: entry.context_length,
-                    max_output_tokens: entry.max_output_tokens,
-                    input_modalities: entry.input_modalities.clone(),
-                    reasoning_levels,
-                    default_reasoning_level: entry.default_reasoning_level.clone(),
-                },
+                ids,
+                capabilities,
             })
         })
         .collect()
+}
+
+/// Expand the gateway's model list with the bundled, protocol-aware CPA catalog.
+/// Keep the image rectifier's narrower allowlist and the native budget rules intact.
+pub(crate) fn gateway_model_capabilities(
+    model: &str,
+    format: Option<&str>,
+) -> Option<RegistryModelCapabilities> {
+    registry_model_capabilities(model, format).or_else(|| {
+        let id = normalize_model_id(model);
+        let row = crate::proxy::reasoning_policy::catalog(&id, format.unwrap_or_default())?;
+        let entry = crate::services::model_fetch::parse_model(row)?;
+        Some(RegistryModelCapabilities {
+            context_length: entry.context_length,
+            max_output_tokens: entry.max_output_tokens,
+            input_modalities: entry.input_modalities,
+            reasoning_levels: entry.reasoning_levels,
+            default_reasoning_level: None,
+        })
+    })
 }
 
 /// Conservative built-in capability fallback used only when upstream/user
@@ -311,6 +336,19 @@ fn normalize_model_id(value: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn gateway_catalog_reuses_exact_protocol_data_without_guessing_variants() {
+        let id = "claude-sonnet-4-6";
+        let model = gateway_model_capabilities(id, Some("anthropic")).unwrap();
+        assert_eq!(model.context_length, Some(200_000));
+        assert!(model.reasoning_levels.contains(&"high".to_string()));
+        assert!(gateway_model_capabilities("claude-sonnet-4-6-unknown", None).is_none());
+        let list = registry_catalog_models(None);
+        assert!(list.iter().any(|m| m.canonical_model == id));
+        assert!(list.iter().any(|m| m.canonical_model == "gpt-5.6-sol"));
+        assert_eq!(list.iter().filter(|m| m.canonical_model == id).count(), 1);
+    }
 
     #[test]
     fn gateway_registry_uses_bundled_gpt55_catalog_and_text_only_registry() {

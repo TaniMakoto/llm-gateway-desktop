@@ -31,6 +31,7 @@ import type {
   Tab,
   ProviderModel,
   ModelMetadata,
+  ModelFetchResult,
   ModelRegistrySnapshot,
   GatewayProvider,
   StartupPreferences,
@@ -47,6 +48,7 @@ import { useBuildInfo, VersionInfo } from "@/components/VersionInfo";
 import { Sidebar, TitleBar } from "@/components/AppShell";
 import { RoutePicker } from "@/components/RoutePicker";
 import { ProviderRoutesCard } from "@/components/ProviderRoutesCard";
+import { useCapabilities } from "@/gateway/useCapabilities";
 import { ModelRegistryView } from "@/components/ModelRegistryView";
 import { PageHeader } from "@/components/PageHeader";
 import { ProviderEditorModal } from "@/components/ProviderEditorModal";
@@ -77,6 +79,67 @@ function App() {
     loadError,
   } = useGateway(() => void loadModelRegistry());
   const busy = operation !== null;
+  const preview = useCapabilities(
+    config,
+    tab === "routes" || tab === "registry",
+  );
+  const routesByProvider = useMemo(() => {
+    const routes = preview.aliases.flatMap((a) => a.routes);
+    const index = new Map<string, typeof routes>();
+    for (const entry of routes) {
+      const rows = index.get(entry.providerId) ?? [];
+      rows.push(entry);
+      index.set(entry.providerId, rows);
+    }
+    return index;
+  }, [preview.aliases]);
+  const [syncing, setSyncing] = useState("");
+  const latest = useRef(config);
+  latest.current = config;
+  const syncModels = async (id: string) => {
+    const provider = config.providers.find((p) => p.id === id);
+    if (!provider || syncing || busy) return;
+    setSyncing(id);
+    try {
+      const apiFormat =
+        provider.models.find((m) => m.enabled)?.apiFormat ??
+        provider.models[0]?.apiFormat ??
+        "openai_chat";
+      const result = await invoke<ModelFetchResult>(
+        "fetch_gateway_provider_models",
+        { request: { provider, apiFormat } },
+      );
+      if (!latest.current.providers.includes(provider)) {
+        toast.info("供应商已变更，请重新刷新上游");
+        return;
+      }
+      const ids = new Set(result.models.map((m) => m.id));
+      if (
+        provider.models.length &&
+        !provider.models.some((m) => ids.has(m.upstreamModel.trim()))
+      ) {
+        toast.error("模型列表没有匹配的路由，已保留原缓存");
+        return;
+      }
+      setConfig((current) => ({
+        ...current,
+        providers: current.providers.map((p) =>
+          p === provider
+            ? {
+                ...p,
+                cachedModels: result.models,
+                modelsFetchedAt: result.fetchedAt,
+              }
+            : p,
+        ),
+      }));
+      toast.success("已读取 " + result.models.length + " 个模型，保存后生效");
+    } catch {
+      toast.error("无法读取上游模型列表，已保留原缓存。请检查地址、密钥和协议");
+    } finally {
+      setSyncing("");
+    }
+  };
   const mainRef = useRef<HTMLElement>(null);
   const proxyInput = useRef<HTMLInputElement>(null);
   const focusProxy = useRef(false);
@@ -722,10 +785,16 @@ function App() {
                         </div>
                       </div>
                     )}
+                    {preview.error && (
+                      <p role="alert" className="text-sm text-destructive">
+                        无法读取模型能力，请重新加载配置。
+                      </p>
+                    )}
                     {config.providers.map((provider, providerIndex) => (
                       <ProviderRoutesCard
                         key={provider.id}
                         provider={provider}
+                        routes={routesByProvider.get(provider.id) ?? []}
                         modelRegistryOverrides={
                           config.modelRegistryOverrides ?? {}
                         }
@@ -776,10 +845,24 @@ function App() {
             {tab === "registry" && (
               <ModelRegistryView
                 snapshot={modelRegistry}
+                aliases={preview.aliases}
+                dirty={dirty}
+                previewError={preview.error}
+                loading={preview.loading}
+                syncing={syncing}
+                onSync={(id) => void syncModels(id)}
+                onClear={(route) =>
+                  patchProviderModel(route.providerId, route.modelIndex, {
+                    metadata: {},
+                  })
+                }
                 error={registryError}
                 overrides={config.modelRegistryOverrides ?? {}}
                 onPatchOverride={patchModelRegistryOverride}
-                onReload={() => void loadModelRegistry()}
+                onReload={() => {
+                  preview.retry();
+                  void loadModelRegistry();
+                }}
               />
             )}
 

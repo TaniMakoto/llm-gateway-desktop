@@ -143,3 +143,101 @@ test("imported routes remain editable without losing metadata after removing a r
   form.set("enabled", "on");
   await assert.rejects(capture.submit(form), /请先添加模型/);
 });
+
+const capabilitiesSource = readFileSync(
+  new URL("../server/web/capabilities.js", import.meta.url),
+  "utf8",
+);
+function consoleReport(code, fixture, form) {
+  return new Script(
+    source + "\n" + capabilitiesSource + "\nstate=fixture;" + code,
+  ).runInNewContext({
+    document: { querySelector: () => ({}) },
+    fixture,
+    form,
+  });
+}
+
+test("model capability cards escape untrusted evidence and explain disjoint active routes", () => {
+  const upstream = {
+    contextLength: 4096,
+    inputModalities: ["<img onerror=bad>"],
+  };
+  const route = {
+    providerId: "a",
+    providerName: "A & B",
+    active: true,
+    canonicalModel: "test",
+    model: "demo",
+    apiFormat: "openai_chat",
+    fetchedAt: null,
+    catalog: { contextLength: 8192 },
+    manual: null,
+    upstream,
+    local: {},
+    effective: upstream,
+    conflicts: ["contextLength"],
+    sources: {
+      contextLength: "upstream",
+      inputModalities: "upstream",
+      maxOutputTokens: "unknown",
+      reasoningLevels: "unknown",
+    },
+  };
+  const fixture = {
+    providers: [{ id: "a", baseUrl: "https://example.org" }],
+    overrides: {},
+    capabilities: [
+      {
+        alias: '<script>"',
+        routes: [route],
+        effective: { contextLength: 4096 },
+        disjoint: ["inputModalities"],
+        conflicts: ["inputModalities"],
+        incomplete: ["reasoningLevels"],
+      },
+    ],
+  };
+  const html = consoleReport("capabilities()", fixture);
+  for (const text of [
+    "A &amp; B",
+    "能力冲突",
+    "无共同项",
+    "内置目录",
+    "上游声明",
+    "刷新上游",
+    "部分线路未声明推理档位",
+  ])
+    assert.ok(html.includes(text), text);
+  assert.doesNotMatch(html, /<script>|<img |undefined/);
+  assert.match(
+    consoleReport('capFilter="manual";capResults()', fixture),
+    /没有匹配/,
+  );
+  assert.match(
+    consoleReport('capQuery="a & b";capResults()', fixture),
+    /查看来源/,
+  );
+});
+
+test("advanced override form rejects invalid limits, normalizes lists and resets by omission", () => {
+  const form = new Map([
+    ["contextLength", ""],
+    ["maxOutputTokens", ""],
+    ["inputModalities", ""],
+    ["reasoningLevels", ""],
+  ]);
+  const parse = () =>
+    JSON.parse(consoleReport("JSON.stringify(parseCapForm(form))", {}, form));
+  assert.deepEqual(parse(), {});
+  form.set("contextLength", "32000");
+  form.set("reasoningLevels", "Low， high, low");
+  assert.deepEqual(parse(), {
+    contextLength: 32000,
+    reasoningLevels: ["low", "high"],
+  });
+  for (const bad of ["0", "-1", "1.5", "9007199254740992"]) {
+    form.set("contextLength", bad);
+    assert.throws(parse, /正整数/);
+  }
+});

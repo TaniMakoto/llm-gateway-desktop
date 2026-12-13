@@ -114,7 +114,7 @@ const groups = [
     [
       ["providers", "上游供应商", Server],
       ["routes", "模型路由", Route],
-      ["registry", "模型元数据", Database],
+      ["registry", "模型能力", Database],
       ["settings", "网关设置", Settings],
     ],
   ],

@@ -248,3 +248,61 @@ test("only load the math renderer for possible math or a math fence", () => {
     assert.equal(mayContainMath(normalizeMathDelimiters(text)), true);
   }
 });
+
+test("capability preview sends only route evidence and retains unknown limits", async () => {
+  const { draftProviders, capValue, flags } =
+    await import("../src/gateway/capabilities.ts");
+  const [preview] = draftProviders([
+    {
+      id: "main",
+      name: "Main",
+      enabled: true,
+      baseUrl: "https://private.example",
+      apiKey: "fixture",
+      customHeaders: { "X-Account": "fixture" },
+      notes: "private",
+      models: [{ alias: "demo", upstreamModel: "model" }],
+      cachedModels: [{ id: "model", metadata: { contextLength: 1024 } }],
+    },
+  ]);
+  assert.equal(preview.cachedModels[0].metadata.contextLength, 1024);
+  assert.doesNotMatch(
+    JSON.stringify(preview),
+    /fixture|private|apiKey|customHeaders/,
+  );
+  assert.equal(capValue(undefined), "未知");
+  assert.equal(capValue(["low", "high"]), "low · high");
+  const route = { active: true, local: {}, manual: null, conflicts: [] };
+  const alias = {
+    effective: {
+      contextLength: 1024,
+      maxOutputTokens: 512,
+      inputModalities: ["text"],
+    },
+    routes: [route],
+    conflicts: [],
+    disjoint: [],
+  };
+  assert.deepEqual(flags(alias), {
+    active: 1,
+    manual: false,
+    unknown: true,
+    conflict: false,
+  });
+  assert.deepEqual(
+    flags({
+      ...alias,
+      conflicts: ["reasoningLevels"],
+      disjoint: ["reasoningLevels"],
+    }),
+    { active: 1, manual: false, unknown: false, conflict: true },
+  );
+  assert.equal(
+    flags({
+      ...alias,
+      effective: null,
+      routes: [{ ...route, active: false, manual: { contextLength: 500 } }],
+    }).manual,
+    true,
+  );
+});

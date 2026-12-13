@@ -506,6 +506,7 @@ pub fn run() {
             gateway::stop_gateway,
             gateway::fetch_gateway_provider_models,
             gateway::resolve_gateway_model_capabilities,
+            gateway::capabilities::inspect_gateway_capabilities,
             gateway::get_gateway_model_registry,
             gateway::generate_gateway_api_key,
             gateway::test_gateway_model,

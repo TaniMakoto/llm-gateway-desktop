@@ -35,6 +35,7 @@ const GENERATED_CATEGORY: &str = "unified_gateway";
 const MODEL_REGISTRY_OVERRIDES_FILE: &str = "model-registry.overrides.json";
 const MODEL_REGISTRY_OVERRIDES_VERSION: u32 = 1;
 const GATEWAY_CONFIG_SCHEMA_VERSION: u32 = 1;
+pub(crate) mod capabilities;
 pub(crate) mod configuration;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -80,7 +81,7 @@ pub fn resolve_gateway_model_capabilities(
 ) -> GatewayModelCapabilityResolution {
     let canonical_model = crate::model_capabilities::canonical_model_key(&request.model_id);
     let format = request.api_format.unwrap_or(GatewayApiFormat::OpenaiChat);
-    match crate::model_capabilities::registry_model_capabilities(
+    match crate::model_capabilities::gateway_model_capabilities(
         &request.model_id,
         Some(format.as_wire_name()),
     ) {
@@ -231,21 +232,7 @@ fn effective_provider_model_metadata(
     model: &GatewayProviderModel,
     registry_overrides: &HashMap<String, GatewayModelMetadata>,
 ) -> GatewayModelMetadata {
-    let mut metadata = GatewayModelMetadata::default();
-    metadata.apply_registry_fallback(&model.upstream_model, model.api_format);
-    let canonical = crate::model_capabilities::canonical_model_key(&model.upstream_model);
-    if let Some(global_override) = registry_overrides.get(&canonical) {
-        metadata.apply_explicit_override(global_override);
-    }
-    if let Some(cached) = provider
-        .cached_models
-        .iter()
-        .find(|cached| cached.id == model.upstream_model)
-    {
-        metadata.constrain_with_provider_metadata(&cached.metadata);
-    }
-    metadata.apply_explicit_override(&model.metadata);
-    metadata
+    capabilities::Evidence::for_model(provider, model, registry_overrides).effective()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -395,7 +382,7 @@ impl GatewayModelMetadata {
     }
 
     fn apply_registry_fallback(&mut self, model_id: &str, api_format: GatewayApiFormat) {
-        let Some(fallback) = crate::model_capabilities::registry_model_capabilities(
+        let Some(fallback) = crate::model_capabilities::gateway_model_capabilities(
             model_id,
             Some(api_format.as_wire_name()),
         ) else {
@@ -1214,7 +1201,13 @@ fn provider_meta_with_registry(
         if !model.enabled || model.api_format != format {
             continue;
         }
-        let effective = effective_provider_model_metadata(provider, model, registry_overrides);
+        let evidence = capabilities::Evidence::for_model(provider, model, registry_overrides);
+        // Native CPA validation also carries budget limits. Let it handle pure catalog
+        // fallback rather than presenting its own levels as an explicit route override.
+        if !evidence.has_declared_levels(model) {
+            continue;
+        }
+        let effective = evidence.effective();
         if !effective.reasoning_levels.is_empty() {
             meta.reasoning_model_levels.insert(
                 model.upstream_model.trim().to_ascii_lowercase(),
@@ -1708,8 +1701,7 @@ pub struct FetchProviderModelsRequest {
     pub api_format: Option<GatewayApiFormat>,
 }
 
-#[cfg(feature = "desktop")]
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn fetch_gateway_provider_models(
     request: FetchProviderModelsRequest,
 ) -> Result<GatewayModelFetchResult, String> {

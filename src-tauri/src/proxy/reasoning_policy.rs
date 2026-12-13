@@ -14,24 +14,32 @@ struct Capability {
     source: &'static str,
 }
 
-fn catalog(model: &str, format: &str) -> Option<&'static Value> {
+pub(crate) fn catalog_rows() -> impl Iterator<Item = &'static Value> {
     static DATA: OnceLock<Value> = OnceLock::new();
     let data = DATA.get_or_init(|| {
         serde_json::from_str(include_str!("../resources/cpa/models.json")).expect("CPA catalog")
     });
-    // Exact IDs only: an arbitrary provider alias must not inherit a guessed capability.
-    let rows: Vec<_> = data
-        .as_object()?
-        .values()
+    data.as_object()
+        .into_iter()
+        .flat_map(|obj| obj.values())
         .filter_map(Value::as_array)
         .flatten()
-        .filter(|entry| {
-            entry
-                .get("id")
-                .and_then(Value::as_str)
-                .is_some_and(|id| id.eq_ignore_ascii_case(model))
-        })
-        .collect();
+}
+
+pub(crate) fn catalog(model: &str, format: &str) -> Option<&'static Value> {
+    // Index exact IDs once. Keep the file order as the tie breaker between formats.
+    type Index = std::collections::HashMap<String, Vec<&'static Value>>;
+    static INDEX: OnceLock<Index> = OnceLock::new();
+    let index = INDEX.get_or_init(|| {
+        let mut result = Index::new();
+        for row in catalog_rows() {
+            if let Some(id) = row.get("id").and_then(Value::as_str) {
+                result.entry(id.to_ascii_lowercase()).or_default().push(row);
+            }
+        }
+        result
+    });
+    let rows = index.get(&model.to_ascii_lowercase())?;
     rows.iter()
         .copied()
         .find(|r| {
