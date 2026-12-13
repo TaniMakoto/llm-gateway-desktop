@@ -108,18 +108,12 @@ export function maskKey(value: string): string {
   return `${value.slice(0, 8)}••••••••${value.slice(-4)}`;
 }
 
-export function addressForUrl(address: string): string {
-  return address.includes(":") && !address.startsWith("[")
-    ? `[${address}]`
-    : address;
-}
-
 export function allEnabledAliases(config: GatewayConfig): string[] {
   const set = new Set<string>();
   for (const provider of config.providers) {
     if (!provider.enabled) continue;
     for (const model of provider.models) {
-      if (!model.enabled) continue;
+      if (!model.enabled || !model.upstreamModel.trim()) continue;
       const alias = model.alias.trim();
       if (alias) set.add(alias);
     }

@@ -136,10 +136,17 @@ export interface ActiveProvider {
   request_count: number;
 }
 
-export interface GatewaySnapshot {
-  config: GatewayConfig;
+export interface GatewayRuntimeSnapshot {
+  revision: number;
   status: ProxyStatus;
   providerRuntime: ProviderRuntimeStatus[];
+}
+
+export interface GatewaySnapshot extends Omit<
+  GatewayRuntimeSnapshot,
+  "revision"
+> {
+  config: GatewayConfig;
 }
 
 export interface BuildInfo {

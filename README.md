@@ -44,10 +44,19 @@ The three client formats can be routed to OpenAI Chat, OpenAI Responses, or Anth
 
 ## Quick start
 
-1. Add an upstream provider with its API base URL, API key, authentication mode, and optional compatibility headers. Fetch models when the provider exposes a models endpoint.
-2. Add model entries under the provider, choosing each entry's upstream model, API format, and local alias such as `best-code`. Reuse an alias across providers to form a routing pool, then choose its routing policy. Priority routing uses provider order; an existing healthy session binding takes precedence over fresh selection.
-3. Open **Gateway Settings**, save the listening address and local access key, then start the gateway.
-4. Point a compatible client at the local endpoint.
+1. On **运行概览**, select **添加供应商**. Enter the base URL and upstream API key. Enter the first model ID or fetch the provider's model list and choose one. Select its upstream protocol and give it a local alias such as `best-code`.
+2. Confirm the draft. Use **模型路由** to add more models, including multiple selections from the provider cache. Reuse an alias across providers for failover. Priority routing follows provider order for new sessions.
+3. Review the listening address and local access key in **网关设置**. Choose **保存并启动** on the overview. If already running, **保存配置** applies the changes. The outbound proxy has its own **应用** button.
+4. In **客户端接入**, choose Chat, Responses or Messages and an alias. Copy the base URL and local key separately. The connection panel uses saved settings and the active listener, even while the editor has unsaved changes.
+
+The Bash and PowerShell examples under **请求示例** read the local key from
+`LLM_GATEWAY_API_KEY` when authentication is enabled. The examples never embed
+the actual key. A wildcard listener uses the corresponding loopback address for
+local clients, either `127.0.0.1` or `[::1]`.
+
+The overview calculates success rate from completed requests. A failed upstream
+attempt can still lead to a successful request. Open **请求日志** and select a
+row to review the final outcome alongside the ordered attempts.
 
 OpenAI-compatible client settings:
 
@@ -121,10 +130,18 @@ Requirements:
 ```bash
 pnpm install --frozen-lockfile
 pnpm typecheck
+pnpm test:renderer
 pnpm tauri dev
 ```
 
-Run the dependency-free mock upstream:
+Run the Python mock through an in-memory Rust gateway with ephemeral loopback
+ports, including Chat tool calls in JSON and SSE:
+
+```bash
+cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --features test-hooks python_mock_smoke_over_real_gateway -- --nocapture
+```
+
+To configure the desktop manually, start just the mock upstream:
 
 ```bash
 python tools/mock_upstream.py

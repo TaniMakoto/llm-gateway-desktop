@@ -50,6 +50,9 @@ jobs:
       - name: Frontend format check
         run: pnpm format:check
 
+      - name: Renderer behavior tests
+        run: pnpm test:renderer
+
       - name: Independent gateway core tests
         run: cargo test --locked --manifest-path crates/gateway-core/Cargo.toml
 

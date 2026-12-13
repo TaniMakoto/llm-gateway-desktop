@@ -3,11 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Copy } from "lucide-react";
 import type { BuildInfo } from "@/gateway/types";
 
-export function VersionInfo({
-  onCopy,
-}: {
-  onCopy: (text: string, label: string) => void;
-}) {
+export function useBuildInfo() {
   const [info, setInfo] = useState<BuildInfo | null>(null);
 
   useEffect(() => {
@@ -22,6 +18,16 @@ export function VersionInfo({
     };
   }, []);
 
+  return info;
+}
+
+export function VersionInfo({
+  info,
+  onCopy,
+}: {
+  info: BuildInfo | null;
+  onCopy: (text: string, label: string) => void;
+}) {
   if (!info) return null;
 
   const builtAt = /^\d+$/.test(info.builtAt)

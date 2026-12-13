@@ -14,7 +14,6 @@
       {
         "label": "main",
         "title": "LLM Gateway Desktop",
-        "titleBarStyle": "Overlay",
         "width": 1000,
         "height": 650,
         "minWidth": 900,

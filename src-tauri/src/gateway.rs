@@ -612,6 +612,25 @@ pub struct GatewaySnapshot {
     pub provider_runtime: Vec<GatewayProviderRuntimeStatus>,
 }
 
+/// Polling must not repeatedly serialize provider credentials, headers or model caches.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayRuntimeSnapshot {
+    pub revision: u64,
+    pub status: ProxyStatus,
+    pub provider_runtime: Vec<GatewayProviderRuntimeStatus>,
+}
+
+impl From<GatewaySnapshot> for GatewayRuntimeSnapshot {
+    fn from(snapshot: GatewaySnapshot) -> Self {
+        Self {
+            revision: snapshot.config.revision,
+            status: snapshot.status,
+            provider_runtime: snapshot.provider_runtime,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GatewayProviderRuntimeStatus {
@@ -1579,12 +1598,23 @@ pub async fn get_gateway_snapshot(
 ) -> Result<GatewaySnapshot, String> {
     let config = load_config(&state.db).map_err(|e| e.to_string())?;
     let status = state.gateway_runtime.get_status().await?;
-    let provider_runtime = gateway_runtime_statuses_for_service(&state.gateway_runtime, &config).await;
+    let provider_runtime = if status.running {
+        gateway_runtime_statuses_for_service(&state.gateway_runtime, &config).await
+    } else {
+        Vec::new()
+    };
     Ok(GatewaySnapshot {
         config,
         status,
         provider_runtime,
     })
+}
+
+#[tauri::command]
+pub async fn get_gateway_runtime_snapshot(
+    state: tauri::State<'_, AppState>,
+) -> Result<GatewayRuntimeSnapshot, String> {
+    get_gateway_snapshot(state).await.map(Into::into)
 }
 
 async fn gateway_runtime_statuses_for_service(
@@ -2804,6 +2834,25 @@ async fn run_direct_test(
     Ok((response, raw_request))
 }
 
+fn local_client_url(config: &GatewayConfig) -> Result<String, String> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    let address = config
+        .listen_address
+        .trim()
+        .parse::<IpAddr>()
+        .map_err(|_| "监听地址必须是 IPv4 或 IPv6 地址".to_string())?;
+    let host = match address {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    Ok(format!(
+        "http://{}",
+        SocketAddr::new(host, config.listen_port)
+    ))
+}
+
 async fn run_gateway_test(
     state: &AppState,
     request: &GatewayModelTestRequest,
@@ -2818,14 +2867,7 @@ async fn run_gateway_test(
     if alias.is_empty() {
         return Err("通过网关测试需要一个已保存的本地别名".to_string());
     }
-    let address = if config.listen_address == "0.0.0.0" || config.listen_address == "::" {
-        "127.0.0.1".to_string()
-    } else if config.listen_address.contains(':') && !config.listen_address.starts_with('[') {
-        format!("[{}]", config.listen_address)
-    } else {
-        config.listen_address.clone()
-    };
-    let base = format!("http://{}:{}", address, config.listen_port);
+    let base = local_client_url(&config)?;
     let url = format!("{}{}", base, endpoint_path(request.api_format));
     let mut payload = build_test_payload(
         request.api_format,
@@ -3379,6 +3421,46 @@ mod tests {
         p.models[0].record_bodies = Some(false);
         let meta = provider_meta(&p, GatewayApiFormat::OpenaiChat);
         assert!(meta.body_recording_models.is_none());
+    }
+
+    #[test]
+    fn polling_excludes_config_and_credentials() {
+        let snapshot = GatewaySnapshot {
+            config: GatewayConfig {
+                revision: 17,
+                local_api_key: "local-fixture".into(),
+                providers: vec![provider_with_format("fixture", GatewayApiFormat::OpenaiChat)],
+                ..Default::default()
+            },
+            status: ProxyStatus::default(),
+            provider_runtime: Vec::new(),
+        };
+        let wire = serde_json::to_value(GatewayRuntimeSnapshot::from(snapshot)).unwrap();
+        assert_eq!(
+            wire,
+            json!({"revision": 17, "status": ProxyStatus::default(), "providerRuntime": []})
+        );
+    }
+
+    #[test]
+    fn local_client_uses_loopback_in_the_listeners_address_family() {
+        for (listen, host) in [
+            ("0.0.0.0", "127.0.0.1"),
+            ("::", "[::1]"),
+            ("0:0:0:0:0:0:0:0", "[::1]"),
+            ("127.0.0.2", "127.0.0.2"),
+            ("2001:db8::1", "[2001:db8::1]"),
+        ] {
+            let config = GatewayConfig {
+                listen_address: listen.into(),
+                listen_port: 4040,
+                ..Default::default()
+            };
+            assert_eq!(
+                local_client_url(&config).unwrap(),
+                format!("http://{host}:4040")
+            );
+        }
     }
 
     #[test]

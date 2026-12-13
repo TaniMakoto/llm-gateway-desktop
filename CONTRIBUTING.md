@@ -15,12 +15,21 @@ Thanks for helping improve LLM Gateway Desktop.
 pnpm install --frozen-lockfile
 pnpm typecheck
 pnpm format:check
+pnpm test:renderer
 cargo test --locked --manifest-path crates/gateway-core/Cargo.toml
 cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
 cargo test --locked --manifest-path src-tauri/Cargo.toml gateway::protocol_tests --lib -- --nocapture
 ```
 
 For user-facing changes, also test at least one non-streaming request, one SSE request, and one tool call through `tools/mock_upstream.py`.
+
+The following command runs `tools/smoke_test.py --check-tools` against an isolated
+gateway and `tools/mock_upstream.py` on ephemeral ports. It needs Python 3
+(`python` on Windows or `python3` elsewhere) and uses an in-memory database.
+
+```bash
+cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --features test-hooks python_mock_smoke_over_real_gateway -- --nocapture
+```
 
 The inline `gateway::protocol_tests` suite starts the real gateway and local mock upstreams on ephemeral ports with in-memory databases. It covers all nine client/upstream protocol pairs in JSON and SSE, including tool calls and replay of the returned tool IDs. It also checks authentication, failover and 429 cooldown. It needs no external API credentials or desktop window. Do not substitute a direct mock-server smoke test for this suite.
 

@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  isSuccess,
+  resultLabel,
+  finalError,
+  type RequestLog,
+} from "@/gateway/requestLog";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -20,57 +26,6 @@ interface LogProvider {
     apiFormat: string;
     enabled: boolean;
   }>;
-}
-
-interface RoutingAttempt {
-  providerId: string;
-  providerName: string;
-  outcome: string;
-  statusCode?: number;
-  durationMs: number;
-  error?: string;
-  skipReason?: string;
-  sentReasoning?: string;
-  reasoningNote?: string;
-  returnedReasoning?: string;
-}
-interface RequestEvidence {
-  clientReasoning?: string;
-  sentReasoning?: string;
-  returnedReasoning?: string;
-  returnedReasoningNote?: string;
-  outcome: string;
-  fallback: boolean;
-  attempts: RoutingAttempt[];
-}
-interface RequestLog {
-  requestId: string;
-  providerId: string;
-  providerName?: string;
-  appType: string;
-  model: string;
-  requestModel?: string;
-  reasoningEffort?: string;
-  evidence?: RequestEvidence;
-  costMultiplier: string;
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens: number;
-  cacheCreationTokens: number;
-  inputCostUsd: string;
-  outputCostUsd: string;
-  cacheReadCostUsd: string;
-  cacheCreationCostUsd: string;
-  totalCostUsd: string;
-  isStreaming: boolean;
-  latencyMs: number;
-  firstTokenMs?: number;
-  durationMs?: number;
-  statusCode: number;
-  errorMessage?: string;
-  createdAt: number;
-  dataSource?: string;
-  pricingModel?: string;
 }
 
 interface PaginatedLogs {
@@ -132,34 +87,6 @@ function formatTime(timestamp: number): string {
   }).format(new Date(timestamp * 1000));
 }
 
-function isSuccess(log: RequestLog): boolean {
-  return log.evidence
-    ? ["direct_success", "fallback_success"].includes(log.evidence.outcome)
-    : log.statusCode >= 200 && log.statusCode < 300;
-}
-
-function resultLabel(log: RequestLog): string {
-  if (!log.evidence)
-    return isSuccess(log) ? "成功（历史记录）" : "失败（历史记录）";
-  return (
-    (
-      {
-        direct_success: "直接成功",
-        fallback_success: "切换后成功",
-        failed: "失败",
-        stream_interrupted: "流式中断",
-        pending: "处理中",
-      } as Record<string, string>
-    )[log.evidence.outcome] ?? "未知"
-  );
-}
-function finalError(log: RequestLog): string | undefined {
-  return (
-    log.evidence?.attempts.filter((a) => a.outcome !== "skipped").at(-1)
-      ?.error ?? log.errorMessage
-  );
-}
-
 function cacheBase(log: RequestLog): number {
   if (log.appType === "codex" || log.appType === "gemini") {
     return log.inputTokens;
@@ -212,6 +139,22 @@ export function RequestLogsPage({ providers }: { providers: LogProvider[] }) {
   });
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<RequestLog | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const sequence = useRef(0);
+  const filtered =
+    timeRange !== "24h" ||
+    !!model ||
+    !!provider ||
+    !!source ||
+    result !== "all";
+  const resetFilters = () => {
+    setTimeRange("24h");
+    setModel("");
+    setProvider("");
+    setSource("");
+    setResult("all");
+    setPage(0);
+  };
 
   const configuredModels = useMemo(() => {
     const values = new Set<string>();
@@ -220,26 +163,31 @@ export function RequestLogsPage({ providers }: { providers: LogProvider[] }) {
         if (route.enabled && route.alias.trim()) values.add(route.alias.trim());
       }
     }
+    if (model) values.add(model);
     for (const log of logs.data) values.add(log.requestModel || log.model);
     return Array.from(values).sort((a, b) => a.localeCompare(b));
-  }, [logs.data, providers]);
+  }, [logs.data, providers, model]);
 
   const providerOptions = useMemo(() => {
     const values = new Set(protocolProviderOptions(providers));
+    if (provider) values.add(provider);
     for (const log of logs.data) {
       if (log.providerName) values.add(log.providerName);
     }
     return Array.from(values).sort((a, b) => a.localeCompare(b, "zh-CN"));
-  }, [logs.data, providers]);
+  }, [logs.data, providers, provider]);
 
   const sourceOptions = useMemo(() => {
     const values = new Set(["codex", "claude", "gemini", "hermes", "opencode"]);
-    for (const log of logs.data) values.add(log.appType);
+    if (source) values.add(source);
+    for (const log of logs.data)
+      values.add(log.appType === "claude-desktop" ? "claude" : log.appType);
     return Array.from(values);
-  }, [logs.data]);
+  }, [logs.data, source]);
 
   const loadLogs = useCallback(
     async (quiet = false) => {
+      const request = ++sequence.current;
       if (!quiet) setLoading(true);
       try {
         const range = TIME_RANGES.find((item) => item.value === timeRange);
@@ -264,31 +212,60 @@ export function RequestLogsPage({ providers }: { providers: LogProvider[] }) {
           page,
           pageSize,
         });
+        if (sequence.current !== request) return;
+        const lastPage = Math.max(0, Math.ceil(response.total / pageSize) - 1);
+        if (page > lastPage) {
+          setPage(lastPage);
+          return;
+        }
+        setLoadError("");
         setLogs(response);
+        setSelected(
+          (current) =>
+            current &&
+            (response.data.find((row) => row.requestId === current.requestId) ??
+              current),
+        );
       } catch (error) {
-        toast.error(`读取请求日志失败：${String(error)}`);
+        if (sequence.current === request) setLoadError(String(error));
       } finally {
-        if (!quiet) setLoading(false);
+        if (sequence.current === request) setLoading(false);
       }
     },
     [model, page, pageSize, provider, result, source, timeRange],
   );
 
   useEffect(() => {
+    setLogs({ data: [], total: 0, page, pageSize });
+    setLoadError("");
     void loadLogs();
-  }, [loadLogs]);
+    return () => {
+      sequence.current++;
+    };
+  }, [loadLogs, page, pageSize]);
 
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
+    let timer: number | undefined;
     void listen("usage-log-recorded", () => {
-      if (!disposed) void loadLogs(true);
-    }).then((stop) => {
-      if (disposed) stop();
-      else unlisten = stop;
-    });
+      if (disposed || timer !== undefined) return;
+      // Batch a burst of token-usage and final-result notifications into one read.
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        void loadLogs(true);
+      }, 250);
+    })
+      .then((stop) => {
+        if (disposed) stop();
+        else unlisten = stop;
+      })
+      .catch(() => {
+        if (!disposed) toast.error("无法订阅实时日志，请手动刷新");
+      });
     return () => {
       disposed = true;
+      window.clearTimeout(timer);
       unlisten?.();
     };
   }, [loadLogs]);
@@ -300,24 +277,33 @@ export function RequestLogsPage({ providers }: { providers: LogProvider[] }) {
 
   return (
     <section className="mx-auto max-w-[1600px]">
-      <div className="mb-6 flex items-start justify-between gap-4">
+      <div className="mb-4 flex items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">请求日志</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            查看请求结果与每次上游尝试；HTTP 状态码与响应是否完整分开记录。
+          <h1 className="text-[22px] font-semibold tracking-tight">请求日志</h1>
+          <p className="mt-1 text-xs text-muted-foreground">
+            按请求查看最终结果，点击一行可展开每次上游尝试。
           </p>
         </div>
-        <button
-          className="secondary-button"
-          disabled={loading}
-          onClick={() => void loadLogs()}
-        >
-          <RefreshCw className={loading ? "h-4 w-4 animate-spin" : "h-4 w-4"} />
-          刷新
-        </button>
+        <div className="flex items-center gap-2">
+          {filtered && (
+            <button className="secondary-button" onClick={resetFilters}>
+              重置筛选
+            </button>
+          )}
+          <button
+            className="secondary-button"
+            disabled={loading}
+            onClick={() => void loadLogs()}
+          >
+            <RefreshCw
+              className={loading ? "h-4 w-4 animate-spin" : "h-4 w-4"}
+            />
+            刷新
+          </button>
+        </div>
       </div>
 
-      <div className="panel mb-4 grid gap-3 p-4 sm:grid-cols-2 xl:grid-cols-5">
+      <div className="panel mb-4 grid grid-cols-5 gap-2 p-3 xl:gap-3 xl:p-4">
         <Filter
           label="时间范围"
           value={timeRange}
@@ -348,14 +334,14 @@ export function RequestLogsPage({ providers }: { providers: LogProvider[] }) {
           ))}
         </Filter>
         <Filter
-          label="提供商"
+          label="供应商"
           value={provider}
           onChange={(value) => {
             setProvider(value);
             resetPage();
           }}
         >
-          <option value="">全部提供商</option>
+          <option value="">全部供应商</option>
           {providerOptions.map((item) => (
             <option key={item} value={item}>
               {item}
@@ -394,6 +380,11 @@ export function RequestLogsPage({ providers }: { providers: LogProvider[] }) {
         </Filter>
       </div>
 
+      {loadError && (
+        <p role="alert" className="mb-3 break-all text-xs text-destructive">
+          读取日志失败，请刷新重试。{loadError}
+        </p>
+      )}
       <div className="panel overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
           <div className="flex items-center gap-3 text-xs text-muted-foreground">
@@ -406,7 +397,8 @@ export function RequestLogsPage({ providers }: { providers: LogProvider[] }) {
           </div>
           <div className="flex items-center gap-2 text-xs">
             <select
-              className="input h-9"
+              className="input h-8 text-xs"
+              aria-label="每页条数"
               value={pageSize}
               onChange={(event) => {
                 setPageSize(Number(event.target.value));
@@ -442,13 +434,15 @@ export function RequestLogsPage({ providers }: { providers: LogProvider[] }) {
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1180px] border-collapse text-xs">
+          <table className="w-full border-collapse text-xs">
             <thead className="bg-muted/40 text-muted-foreground">
               <tr>
                 {[
                   "时间",
+                  "最终结果",
                   "模型",
-                  "提供商 / 来源",
+                  "供应商 / 来源",
+                  "总耗时",
                   "输入",
                   "输出",
                   "缓存",
@@ -456,8 +450,6 @@ export function RequestLogsPage({ providers }: { providers: LogProvider[] }) {
                   "总计",
                   "输出速度",
                   "首字延迟",
-                  "总耗时",
-                  "结果",
                 ].map((label) => (
                   <th
                     key={label}
@@ -479,8 +471,16 @@ export function RequestLogsPage({ providers }: { providers: LogProvider[] }) {
                     {formatTime(log.createdAt)}
                   </td>
                   <td className="px-4 py-3">
-                    <div className="font-semibold">
-                      {log.requestModel || log.model}
+                    <StatusBadge log={log} />
+                  </td>
+                  <td className="px-4 py-3">
+                    <div
+                      className="max-w-36 truncate font-semibold"
+                      title={log.requestModel || log.model}
+                    >
+                      <button className="block w-full truncate text-left hover:text-primary">
+                        {log.requestModel || log.model}
+                      </button>
                     </div>
                     {log.requestModel && log.requestModel !== log.model && (
                       <div
@@ -501,13 +501,16 @@ export function RequestLogsPage({ providers }: { providers: LogProvider[] }) {
                     )}
                   </td>
                   <td className="px-4 py-3">
-                    <div className="max-w-48 truncate" title={log.providerName}>
+                    <div className="max-w-36 truncate" title={log.providerName}>
                       {log.providerName ?? log.providerId}
                     </div>
                     <div className="mt-0.5 text-[10px] text-muted-foreground">
                       {SOURCE_LABELS[log.appType] ?? log.appType}
                       {log.isStreaming ? " · 流式" : ""}
                     </div>
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">
+                    {formatDuration(log.durationMs ?? log.latencyMs)}
                   </td>
                   <td className="px-4 py-3 text-right tabular-nums">
                     {formatNumber(log.inputTokens)}
@@ -530,17 +533,11 @@ export function RequestLogsPage({ providers }: { providers: LogProvider[] }) {
                   <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">
                     {formatDuration(log.firstTokenMs)}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">
-                    {formatDuration(log.durationMs ?? log.latencyMs)}
-                  </td>
-                  <td className="px-4 py-3">
-                    <StatusBadge log={log} />
-                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
-          {!loading && logs.data.length === 0 && (
+          {!loading && !loadError && logs.data.length === 0 && (
             <div className="flex min-h-64 flex-col items-center justify-center text-muted-foreground">
               <Clock3 className="mb-3 h-8 w-8 opacity-50" />
               <p className="font-medium text-foreground">没有匹配的请求日志</p>
@@ -574,12 +571,12 @@ function Filter({
   children: React.ReactNode;
 }) {
   return (
-    <label className="block">
+    <label className="block min-w-0">
       <span className="mb-1.5 block text-xs font-semibold text-muted-foreground">
         {label}
       </span>
       <select
-        className="input w-full"
+        className="input w-full truncate px-2 text-xs"
         value={value}
         onChange={(event) => onChange(event.target.value)}
       >
@@ -591,16 +588,21 @@ function Filter({
 
 function StatusBadge({ log }: { log: RequestLog }) {
   const success = isSuccess(log);
+  const pending = log.evidence?.outcome === "pending";
   return (
-    <div className="min-w-24">
+    <div className="min-w-24 whitespace-nowrap">
       <span
         className={
-          success
-            ? "inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-1 font-semibold text-emerald-600 dark:text-emerald-400"
-            : "inline-flex items-center gap-1 rounded-full bg-destructive/10 px-2 py-1 font-semibold text-destructive"
+          pending
+            ? "inline-flex items-center gap-1 rounded-full bg-muted px-2 py-1 text-muted-foreground"
+            : success
+              ? "inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-1 font-semibold text-emerald-600 dark:text-emerald-400"
+              : "inline-flex items-center gap-1 rounded-full bg-destructive/10 px-2 py-1 font-semibold text-destructive"
         }
       >
-        {success ? (
+        {pending ? (
+          <Clock3 className="h-3 w-3" />
+        ) : success ? (
           <CheckCircle2 className="h-3 w-3" />
         ) : (
           <XCircle className="h-3 w-3" />
@@ -623,6 +625,12 @@ function StatusBadge({ log }: { log: RequestLog }) {
 }
 
 function LogDetail({ log, onClose }: { log: RequestLog; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    return () => element.close();
+  }, []);
   const items: Array<[string, string]> = [
     ["请求 ID", log.requestId],
     ["请求时间", new Date(log.createdAt * 1000).toLocaleString("zh-CN")],
@@ -650,48 +658,48 @@ function LogDetail({ log, onClose }: { log: RequestLog; onClose: () => void }) {
     ],
     ["请求结果", resultLabel(log)],
     ["计价模型", log.pricingModel || "—"],
-    ["提供商", log.providerName ?? log.providerId],
+    ["供应商", log.providerName ?? log.providerId],
     ["来源", SOURCE_LABELS[log.appType] ?? log.appType],
     ["响应模式", log.isStreaming ? "流式" : "非流式"],
     ["输入 Token", formatNumber(log.inputTokens)],
     ["输出 Token", formatNumber(log.outputTokens)],
     ["缓存读取", formatNumber(log.cacheReadTokens)],
     ["缓存写入", formatNumber(log.cacheCreationTokens)],
+    ["总 Token", formatNumber(totalTokens(log))],
+    ["缓存率", cacheRate(log)],
+    ["输出速度", outputSpeed(log)],
     ["总成本", `$${log.totalCostUsd}`],
     ["首字延迟", formatDuration(log.firstTokenMs)],
     ["总耗时", formatDuration(log.durationMs ?? log.latencyMs)],
     ["HTTP 状态", log.statusCode ? `HTTP ${log.statusCode}` : "未收到响应"],
   ];
   return (
-    <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/30"
-      onMouseDown={onClose}
+    <dialog
+      ref={dialog}
+      onCancel={onClose}
+      aria-label="请求详情"
+      className="ml-auto mr-0 h-full max-h-none w-full max-w-lg overflow-y-auto border-l bg-card text-foreground shadow-xl backdrop:bg-black/30"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
-      <aside
-        className="h-full w-full max-w-lg overflow-y-auto border-l bg-background p-6 shadow-xl"
-        onMouseDown={(event) => event.stopPropagation()}
-      >
+      <aside className="min-h-full p-6">
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2 className="text-lg font-semibold">请求详情</h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              仅显示统计与路由元数据，不记录提示词正文。
+              仅显示统计与路由元数据。
             </p>
           </div>
           <button className="icon-button" onClick={onClose} aria-label="关闭">
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="mt-6 divide-y rounded-xl border">
-          {items.map(([label, value]) => (
-            <div
-              key={label}
-              className="grid grid-cols-[7rem_1fr] gap-3 px-4 py-3 text-xs"
-            >
-              <span className="text-muted-foreground">{label}</span>
-              <span className="break-all text-right font-medium">{value}</span>
-            </div>
-          ))}
+        <div className="mt-4 flex items-center justify-between rounded-lg bg-muted/50 p-3">
+          <div className="max-w-[60%] truncate font-mono text-xs">
+            {log.requestModel || log.model}
+          </div>
+          <StatusBadge log={log} />
         </div>
         <div className="mt-6">
           <h3 className="text-sm font-semibold">上游尝试明细</h3>
@@ -759,7 +767,18 @@ function LogDetail({ log, onClose }: { log: RequestLog; onClose: () => void }) {
             </p>
           </div>
         )}
+        <div className="mt-6 divide-y rounded-xl border">
+          {items.map(([label, value]) => (
+            <div
+              key={label}
+              className="grid grid-cols-[7rem_1fr] gap-3 px-4 py-3 text-xs"
+            >
+              <span className="text-muted-foreground">{label}</span>
+              <span className="break-all text-right font-medium">{value}</span>
+            </div>
+          ))}
+        </div>
       </aside>
-    </div>
+    </dialog>
   );
 }

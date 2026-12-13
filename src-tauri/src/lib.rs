@@ -466,6 +466,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             build_info::get_build_info,
             gateway::get_gateway_snapshot,
+            gateway::get_gateway_runtime_snapshot,
             gateway::save_gateway_config,
             gateway::start_gateway,
             gateway::stop_gateway,

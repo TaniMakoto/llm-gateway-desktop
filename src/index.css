@@ -4,52 +4,46 @@
 
 @layer base {
   :root {
-    --background: 0 0% 100%;
-    --foreground: 240 10% 3.9%;
+    --background: 220 38% 97%;
+    --foreground: 222 39% 15%;
     --card: 0 0% 100%;
-    --card-foreground: 240 10% 3.9%;
-    --popover: 0 0% 100%;
-    --popover-foreground: 240 10% 3.9%;
-    --primary: 210 100% 56%;
+    --card-foreground: var(--foreground);
+    --popover: var(--card);
+    --popover-foreground: var(--foreground);
+    --primary: 226 76% 53%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 240 4.8% 95.9%;
-    --secondary-foreground: 240 5.9% 10%;
-    --muted: 240 4.8% 95.9%;
-    --muted-foreground: 240 3.8% 46.1%;
-    --accent: 240 4.8% 95.9%;
-    --accent-foreground: 240 5.9% 10%;
-    --destructive: 0 84.2% 60.2%;
-    --destructive-foreground: 0 0% 98%;
-    --border: 240 5.9% 90%;
-    --input: 240 5.9% 90%;
-    --ring: 210 100% 56%;
-    --radius: 0.5rem;
+    --secondary: 220 28% 95%;
+    --secondary-foreground: var(--foreground);
+    --muted: 220 32% 96%;
+    --muted-foreground: 219 17% 42%;
+    --accent: var(--muted);
+    --accent-foreground: var(--foreground);
+    --destructive: 353 73% 46%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 219 29% 89%;
+    --input: 219 26% 84%;
+    --ring: var(--primary);
+    --radius: 0.625rem;
   }
 
   .dark {
-    --background: 240 5% 12%;
-    --foreground: 0 0% 98%;
-    --card: 240 5% 16%;
-    --card-foreground: 0 0% 98%;
-    --popover: 240 5% 16%;
-    --popover-foreground: 0 0% 98%;
-    --primary: 210 100% 54%;
-    --primary-foreground: 0 0% 100%;
-    --secondary: 240 5% 18%;
-    --secondary-foreground: 0 0% 98%;
-    --muted: 240 5% 18%;
-    --muted-foreground: 240 5% 64.9%;
-    --accent: 240 5% 18%;
-    --accent-foreground: 0 0% 98%;
-    --destructive: 0 62.8% 30.6%;
-    --destructive-foreground: 0 0% 98%;
-    --border: 240 5% 24%;
-    --input: 240 5% 24%;
-    --ring: 210 100% 54%;
+    --background: 224 30% 9%;
+    --foreground: 219 36% 94%;
+    --card: 222 26% 13%;
+    --primary: 222 100% 74%;
+    --primary-foreground: 225 44% 12%;
+    --secondary: 222 22% 21%;
+    --muted: 221 23% 19%;
+    --muted-foreground: 218 18% 70%;
+    --destructive: 354 95% 73%;
+    --destructive-foreground: 353 45% 13%;
+    --border: 220 19% 23%;
+    --input: 220 18% 29%;
   }
 
   * {
     box-sizing: border-box;
+    @apply border-border;
     scrollbar-width: thin;
     scrollbar-color: hsl(var(--muted-foreground) / 0.35) transparent;
   }
@@ -66,6 +60,28 @@
 
   body {
     @apply m-0 bg-background p-0 text-sm text-foreground;
+    font-family:
+      "Segoe UI Variable",
+      "Segoe UI",
+      -apple-system,
+      BlinkMacSystemFont,
+      "PingFang SC",
+      "Microsoft YaHei UI",
+      "Noto Sans CJK SC",
+      sans-serif;
+  }
+
+  option {
+    @apply bg-card text-foreground;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
   }
 
   button,
@@ -104,11 +120,34 @@ input[type="password"]::-ms-clear {
 
 @layer components {
   .panel {
-    @apply rounded-xl border bg-card text-card-foreground shadow-sm;
+    @apply rounded-xl border bg-card text-card-foreground;
+    box-shadow: 0 2px 4px hsl(220 30% 20% / 0.025);
+  }
+
+  .value-field {
+    @apply flex h-9 min-w-0 items-center gap-1 rounded-lg border bg-muted/50 pl-2.5 pr-0.5;
+  }
+
+  .setup-panel {
+    background: linear-gradient(
+      102deg,
+      hsl(var(--card)),
+      hsl(var(--primary) / 0.09)
+    );
+  }
+  .setup-panel::before {
+    content: "";
+    @apply absolute inset-0 -z-10;
+    background-image: radial-gradient(
+      hsl(var(--primary) / 0.19) 0.75px,
+      transparent 1px
+    );
+    background-size: 14px 14px;
+    mask-image: linear-gradient(90deg, transparent 48%, #000 98%);
   }
 
   .input {
-    @apply h-10 rounded-lg border bg-background px-3 text-sm outline-none transition placeholder:text-muted-foreground/60 focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:cursor-not-allowed disabled:opacity-50;
+    @apply h-9 min-w-0 rounded-lg border border-input bg-card px-3 text-sm outline-none transition placeholder:text-muted-foreground/60 focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:cursor-not-allowed disabled:opacity-50;
   }
 
   textarea.input {
@@ -118,15 +157,15 @@ input[type="password"]::-ms-clear {
   .primary-button,
   .secondary-button,
   .danger-button {
-    @apply inline-flex h-9 items-center justify-center gap-2 rounded-lg px-3 text-xs font-medium transition disabled:pointer-events-none disabled:opacity-50;
+    @apply inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 text-[13px] font-medium transition disabled:pointer-events-none disabled:opacity-50;
   }
 
   .primary-button {
-    @apply bg-primary text-primary-foreground hover:bg-primary/90;
+    @apply bg-primary text-primary-foreground shadow-sm hover:bg-primary/90 active:translate-y-px;
   }
 
   .secondary-button {
-    @apply border bg-background hover:bg-muted;
+    @apply border bg-card hover:border-input hover:bg-muted;
   }
 
   .danger-button {
@@ -138,7 +177,7 @@ input[type="password"]::-ms-clear {
   }
 
   .window-button {
-    @apply inline-flex h-9 w-11 items-center justify-center text-muted-foreground transition hover:bg-muted hover:text-foreground;
+    @apply inline-flex h-9 w-11 items-center justify-center rounded-md text-muted-foreground transition hover:bg-muted hover:text-foreground;
   }
 
   .tag {
