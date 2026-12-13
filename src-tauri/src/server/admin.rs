@@ -112,6 +112,7 @@ async fn snapshot(State(svc): State<Shared>) -> ApiResult<Json<Value>> {
         "providers": providers,
         "revision": config.revision,
         "policies": config.routing_policies,
+        "overrideCount": config.model_registry_overrides.len(),
         "status": {
             "success_requests": status.success_requests,
             "failed_requests": status.failed_requests,
@@ -180,6 +181,39 @@ struct Change {
     policies: std::collections::HashMap<String, GatewayRoutingPolicy>,
 }
 
+// Only an unchanged, disabled desktop entry can retain an HTTP address.
+// It must move to HTTPS (with fresh credentials) before being enabled.
+pub(super) fn check_provider(p: &mut GatewayProvider, inactive_http: bool) -> ApiResult<()> {
+    let url = url::Url::parse(&p.base_url).map_err(|_| ApiError::bad("上游地址无效"))?;
+    let local_mock = cfg!(debug_assertions) && url.host_str() == Some("127.0.0.1");
+    let allow_http = url.scheme() == "http" && (local_mock || (inactive_http && !p.enabled));
+    if (url.scheme() != "https" && !allow_http)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(ApiError::bad(
+            "请使用不含凭据、查询参数和片段的 HTTPS 上游地址",
+        ));
+    }
+    if p.enabled && p.models.is_empty() {
+        return Err(ApiError::bad("启用供应商前请先添加模型"));
+    }
+    if p.max_concurrent_requests > 128 {
+        return Err(ApiError::bad("并发上限须为 0–128，0 表示不单独限制"));
+    }
+    if p.api_key.is_empty() || !p.api_key.is_ascii() || p.api_key.contains(char::is_whitespace) {
+        return Err(ApiError::bad("上游密钥格式无效"));
+    }
+    p.base_url = url.as_str().trim_end_matches('/').to_owned();
+    p.record_bodies = false;
+    for model in &mut p.models {
+        model.record_bodies = None;
+    }
+    Ok(())
+}
+
 fn update(mut config: GatewayConfig, change: Change) -> ApiResult<GatewayConfig> {
     if change.revision != config.revision {
         return Err(ApiError(
@@ -189,27 +223,7 @@ fn update(mut config: GatewayConfig, change: Change) -> ApiResult<GatewayConfig>
     }
     let mut providers = Vec::new();
     for input in change.providers {
-        let url =
-            url::Url::parse(input.base_url.trim()).map_err(|_| ApiError::bad("上游地址无效"))?;
-        let local =
-            cfg!(debug_assertions) && url.scheme() == "http" && url.host_str() == Some("127.0.0.1");
-        if (url.scheme() != "https" && !local)
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            return Err(ApiError::bad(
-                "请使用不含凭据、查询参数和片段的 HTTPS 上游地址",
-            ));
-        }
-        if input.models.is_empty()
-            || input.max_concurrent_requests == 0
-            || input.max_concurrent_requests > 128
-        {
-            return Err(ApiError::bad("至少添加一个模型，并将并发设为 1–128"));
-        }
-        let base_url = url.as_str().trim_end_matches('/').to_owned();
+        let base_url = input.base_url.trim().trim_end_matches('/');
         let old = match input.id.as_deref() {
             Some(id) => Some(
                 config
@@ -220,30 +234,34 @@ fn update(mut config: GatewayConfig, change: Change) -> ApiResult<GatewayConfig>
             ),
             None => None,
         };
-        // A changed destination must never inherit a credential implicitly.
-        let api_key = input
+        // Never carry a key, custom headers or cached model data to a different destination.
+        let same = old.filter(|p| p.base_url == base_url);
+        let key = input
             .api_key
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                old.filter(|p| p.base_url == base_url)
-                    .map(|p| p.api_key.as_str())
-            })
-            .ok_or_else(|| ApiError::bad("新增供应商或更改地址后请重新填写上游密钥"))?;
-        if api_key.is_empty() || !api_key.is_ascii() || api_key.contains(char::is_whitespace) {
-            return Err(ApiError::bad("上游密钥格式无效"));
+            .filter(|s| !s.is_empty());
+        let mut provider = if let Some(previous) = same {
+            previous.clone()
+        } else {
+            if key.is_none() {
+                return Err(ApiError::bad("新增供应商或更改地址后请重新填写上游密钥"));
+            }
+            serde_json::from_value(json!({
+                "id":input.id.unwrap_or_else(|| Uuid::new_v4().to_string()),
+                "name":input.name.trim(), "baseUrl":base_url
+            }))
+            .map_err(|_| ApiError::bad("供应商配置有误"))?
+        };
+        if let Some(key) = key {
+            provider.api_key = key.to_owned();
         }
-        let id = input.id.unwrap_or_else(|| Uuid::new_v4().to_string());
-        let mut provider: GatewayProvider = serde_json::from_value(json!({
-            "id":id, "name":input.name.trim(), "baseUrl":base_url,"apiKey":api_key,
-            "enabled":input.enabled,"authStyle":input.auth_style,
-            "maxConcurrentRequests":input.max_concurrent_requests,"models":input.models
-        }))
-        .map_err(|_| ApiError::bad("供应商配置有误"))?;
-        for model in &mut provider.models {
-            model.record_bodies = None;
-        }
+        provider.name = input.name.trim().to_owned();
+        provider.enabled = input.enabled;
+        provider.auth_style = input.auth_style;
+        provider.max_concurrent_requests = input.max_concurrent_requests;
+        provider.models = input.models;
+        check_provider(&mut provider, same.is_some_and(|p| !p.enabled))?;
         providers.push(provider);
     }
     config.providers = providers;

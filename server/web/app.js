@@ -257,22 +257,32 @@ function keys() {
 }
 function providers() {
   const list = state.providers;
+  const active = new Set(aliases());
+  const rules = [...new Set([...active, ...Object.keys(state.policies)])];
   const entries = list
     .map((p, i) =>
       section(
         esc(p.name) +
           " " +
-          pill(p.enabled ? "已启用" : "已停用", p.enabled ? "ok" : ""),
-        `<p class="url">${esc(p.baseUrl)} · 并发上限 ${p.maxConcurrentRequests}</p>
- ${table(
-   ["本地别名", "上游模型", "协议", ""],
-   p.models.map((m) => [
-     esc(m.alias),
-     esc(m.upstreamModel),
-     formats[m.apiFormat],
-     m.enabled ? "" : "已停用",
-   ]),
- )}
+          pill(
+            p.enabled ? "已启用" : p.models.length ? "已停用" : "草稿",
+            p.enabled ? "ok" : "",
+          ),
+        `<p class="url">${esc(p.baseUrl)} · ${p.maxConcurrentRequests ? "并发上限 " + p.maxConcurrentRequests : "并发仅受网关总上限约束"}</p>
+ ${p.baseUrl.startsWith("http://") ? "<small>HTTP 线路已停用，启用前请改用 HTTPS。</small>" : ""}
+ ${
+   p.models.length
+     ? table(
+         ["本地别名", "上游模型", "协议", ""],
+         p.models.map((m) => [
+           esc(m.alias),
+           esc(m.upstreamModel),
+           formats[m.apiFormat],
+           m.enabled ? "" : "已停用",
+         ]),
+       )
+     : "<p>添加模型后可启用这条线路。</p>"
+ }
  <div class="row foot">${btn("removeProvider", "移除供应商", "danger", i)}
  <div class="actions">${i ? btn("up", "上移", "", i) : ""}${i < list.length - 1 ? btn("down", "下移", "", i) : ""}</div></div>`,
         btn("editProvider", "编辑", "", i),
@@ -280,19 +290,26 @@ function providers() {
     )
     .join("");
   return (
-    '<div class="row wrap"><small>相同别名构成备选线路。优先级模式按下方顺序尝试。</small>' +
+    `<div class="row wrap"><small>相同别名构成备选线路。优先级模式按下方顺序尝试。${state.overrideCount ? " 已加载 " + state.overrideCount + " 组模型能力覆盖。" : ""}</small>` +
     btn("newProvider", icon("add") + "添加供应商", "primary") +
     "</div>" +
     (entries ||
       '<section class="panel empty">还没有供应商。先添加上游 API 和模型别名。</section>') +
-    (aliases().length
+    (rules.length
       ? section(
           "别名路由策略",
-          aliases()
-            .map(
-              (a) =>
-                `<label class="row rule">${esc(a)}<select data-alias="${esc(a)}">${opts(policies, state.policies[a] || "priority")}</select></label>`,
-            )
+          rules
+            .map((a) => {
+              const policy = state.policies[a] || "priority";
+              const choices =
+                policy === "weighted_round_robin"
+                  ? {
+                      ...policies,
+                      weighted_round_robin: "加权轮询（沿用桌面权重）",
+                    }
+                  : policies;
+              return `<label class="row rule"><span>${esc(a)}${active.has(a) ? "" : "（无启用线路）"}</span><select data-alias="${esc(a)}">${opts(choices, policy)}</select></label>`;
+            })
             .join(""),
         )
       : "")

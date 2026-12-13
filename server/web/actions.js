@@ -53,8 +53,8 @@ function newKey() {
     },
   );
 }
-function modelRow(m = {}) {
-  return `<div class="model"><div class="two"><label>上游模型<input name="model" required placeholder="上游模型 ID" value="${esc(m.upstreamModel)}"></label><label>本地别名<input name="alias" required placeholder="如 fast" value="${esc(m.alias)}"></label></div><div class="row"><label class="check"><input type="checkbox" name="active" ${m.enabled === false ? "" : "checked"}>启用</label><select aria-label="上游协议" name="protocol">${opts(formats, m.apiFormat)}</select>${btn("removeRow", "移除", "danger")}</div></div>`;
+function modelRow(m = {}, index = -1) {
+  return `<div class="model" data-original="${index}"><div class="two"><label>上游模型<input name="model" required placeholder="上游模型 ID" value="${esc(m.upstreamModel)}"></label><label>本地别名<input name="alias" required placeholder="如 fast" value="${esc(m.alias)}"></label></div><div class="row"><label class="check"><input type="checkbox" name="active" ${m.enabled === false ? "" : "checked"}>启用</label><select aria-label="上游协议" name="protocol">${opts(formats, m.apiFormat)}</select>${btn("removeRow", "移除", "danger")}</div></div>`;
 }
 function clean(p) {
   const {
@@ -90,22 +90,34 @@ function provider(index) {
     p.id ? "编辑供应商" : "添加供应商",
     `
  <div class="two"><label>供应商名称<input required name="name" maxlength="64" placeholder="如主线路" value="${esc(p.name)}"></label>
- <label>最大并发<input type="number" required min="1" max="128" name="max" value="${p.maxConcurrentRequests ?? 4}"></label></div>
+ <label>最大并发（0 不单独限制）<input type="number" required min="0" max="128" name="max" value="${p.maxConcurrentRequests ?? 4}"></label></div>
  <label>Base URL<input type="url" name="base" required placeholder="https://api.example.com/v1" value="${esc(p.baseUrl)}"></label>
- <div class="two"><label>上游 API Key<input type="password" autocomplete="off" name="key" ${p.id ? "" : "required"} placeholder="${p.id ? "留空保留旧密钥" : "供应商提供的密钥"}"></label>
+ ${p.baseUrl?.startsWith("http://") ? "<small>已保留桌面 HTTP 线路。改用 HTTPS 并重新填写密钥后才可启用。</small>" : ""}
+ <div class="two"><label>上游 API Key<input type="password" autocomplete="off" name="key" ${p.id ? "" : "required"} placeholder="${p.id ? "地址不变时可留空" : "供应商提供的密钥"}"></label>
  <label>鉴权方式<select name="auth">${opts({ auto: "自动", bearer: "Bearer", "x-api-key": "x-api-key" }, p.authStyle)}</select></label></div>
  <label class="check"><input type="checkbox" name="enabled" ${p.enabled === false ? "" : "checked"}>启用此供应商</label>
  <div class="row"><strong>模型路由</strong>${btn("addRow", icon("add") + "添加模型")}</div>
  <div id="models">${(p.models || [{}]).map(modelRow).join("")}</div>`,
     "保存并应用",
     async (f) => {
-      const models = Array.from(modal.querySelectorAll(".model"), (el) => ({
-        upstreamModel: $("[name=model]", el).value.trim(),
-        alias: $("[name=alias]", el).value.trim(),
-        apiFormat: $("select", el).value,
-        enabled: $("[name=active]", el).checked,
-      }));
-      if (!models.length) throw new Error("请添加模型");
+      const models = Array.from(modal.querySelectorAll(".model"), (el) => {
+        const previous = p.models?.[el.dataset.original];
+        const upstreamModel = $("[name=model]", el).value.trim();
+        const apiFormat = $("select", el).value;
+        const same =
+          previous?.upstreamModel === upstreamModel &&
+          previous.apiFormat === apiFormat &&
+          p.baseUrl === f.get("base").trim().replace(/\/+$/, "");
+        return {
+          upstreamModel,
+          alias: $("[name=alias]", el).value.trim(),
+          apiFormat,
+          enabled: $("[name=active]", el).checked,
+          metadata: same ? previous.metadata : undefined,
+        };
+      });
+      if (!models.length && f.has("enabled"))
+        throw new Error("启用供应商前请先添加模型");
       const next = {
         id: p.id,
         name: f.get("name"),
@@ -225,11 +237,7 @@ document.addEventListener("click", async (e) => {
     $("#models").insertAdjacentHTML("beforeend", modelRow());
     $("#models").lastElementChild.querySelector("input").focus();
   }
-  if (act === "removeRow") {
-    if (modal.querySelectorAll(".model").length > 1)
-      b.closest(".model").remove();
-    else $("#modal-error").textContent = "请至少保留一个模型";
-  }
+  if (act === "removeRow") b.closest(".model").remove();
   if (act === "removeProvider")
     dialog(
       "移除供应商",

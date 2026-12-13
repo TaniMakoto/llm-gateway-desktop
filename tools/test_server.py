@@ -7,6 +7,7 @@ import http.client
 import json
 import os
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -179,6 +180,79 @@ def main() -> None:
             assert manage("state")["publicHost"] == ""
             request(edge, "/llm/v1/models", 404, public, headers=proxy)
             print("PASS  shared-site path isolation, pinned HTTPS address and last-key shutdown")
+            stop(proc)
+
+            # Start with an initialized, empty server and a pre-existing private app key.
+            directory = Path(tmp) / "migration"
+            env.update(GATEWAY_DATA_DIR=str(directory), GATEWAY_PUBLIC_BASE="")
+            proc = start()
+            root = (directory / "admin.token").read_text().strip()
+            private = issue("existing", False)["key"]
+            stop(proc)
+
+            def stored():
+                with sqlite3.connect(directory / "llm-gateway.db") as db:
+                    return json.loads(db.execute(
+                        "SELECT value FROM settings WHERE key='unified_gateway_config_v1'"
+                    ).fetchone()[0])
+
+            def load_routes(payload, success):
+                result = subprocess.run(
+                    [str(binary), "--import-desktop"], cwd=tmp, env=env,
+                    input=json.dumps(payload).encode(), capture_output=True, timeout=20,
+                )
+                assert b"fixture-secret" not in result.stdout + result.stderr
+                assert (result.returncode == 0) == success, result.returncode
+
+            before = stored()
+            model = dict(alias="demo", upstreamModel="demo", apiFormat="openai_chat",
+                         metadata={"maxOutputTokens": 1024}, recordBodies=True)
+            remote = dict(id="a", name="Remote", baseUrl="https://one.example.org/v1",
+                          apiKey="fixture-secret", customHeaders={"X-Account": "fixture-secret"},
+                          customUserAgent="example", queueLimit=23, recordBodies=True,
+                          cachedModels=[{"id": "demo"}], maxConcurrentRequests=0, models=[model])
+            routes = dict(schemaVersion=1, providers=[
+                remote, dict(remote, id="b", baseUrl="http://localhost:8080"),
+                dict(remote, id="c", enabled=False, models=[]),
+            ], routingPolicies={"demo": "weighted_round_robin"}, routingWeights={"demo": {"a": 3}},
+                modelRegistryOverrides={"demo": {"contextLength": 4096}})
+            load_routes(dict(routes, localApiKey="fixture-secret"), False)
+            load_routes(dict(routes, providers=[dict(remote, baseUrl="https://fixture-secret@example.org")]), False)
+            assert stored() == before
+            load_routes(routes, True)
+            load_routes(routes, False)
+            proc = start()
+            info = manage("state")
+            assert "fixture-secret" not in json.dumps(info) and not info["publicHost"]
+            assert info["overrideCount"] == 1
+            assert [p["enabled"] for p in info["providers"]] == [True, False, False]
+            models = request(api, "/v1/models", 200, private)["data"]
+            assert len(models) == 1 and models[0]["context_length"] == 4096
+            assert models[0]["max_output_tokens"] == 1024
+            change = dict(revision=info["revision"], policies=info["policies"],
+                          providers=[{k: v for k, v in p.items() if k != "hasKey"} for p in info["providers"]])
+            first, local, draft = change["providers"]
+            for inactive in (local, draft):
+                inactive["enabled"] = True
+                manage("providers", change, 400)
+                inactive["enabled"] = False
+            first["name"] = "Edited"
+            manage("providers", change, 204)
+            after = stored()
+            assert after["localApiKey"] == before["localApiKey"]
+            for field in ("routingWeights", "routingPolicies", "modelRegistryOverrides"):
+                assert after[field] == routes[field]
+            saved = after["providers"][0]
+            for field in ("apiKey", "queueLimit", "customHeaders", "customUserAgent", "maxConcurrentRequests"):
+                assert saved[field] == remote[field]
+            assert saved["cachedModels"][0]["id"] == "demo"
+            assert not saved["recordBodies"] and "recordBodies" not in saved["models"][0]
+            change["revision"] = after["revision"]
+            first.update(baseUrl="https://two.example.org", apiKey="new-key")
+            manage("providers", change, 204)
+            moved = stored()["providers"][0]
+            assert not moved["customHeaders"] and not moved["customUserAgent"] and not moved["cachedModels"]
+            print("PASS  offline import, existing credentials, capability limits and safe Web edits")
         finally:
             stop(proc)
             mock.shutdown()

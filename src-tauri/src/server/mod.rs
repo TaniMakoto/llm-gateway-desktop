@@ -1,4 +1,5 @@
 mod admin;
+mod desktop;
 mod ingress;
 pub(crate) mod keys;
 #[cfg(test)]
@@ -234,6 +235,13 @@ pub async fn run() -> anyhow::Result<()> {
     }
     DATA.set(dir.clone())
         .map_err(|_| anyhow!("Server already started"))?;
+    if let Some(arg) = std::env::args_os().nth(1) {
+        anyhow::ensure!(
+            arg == "--import-desktop" && std::env::args_os().len() == 2,
+            "Usage: gateway-server [--import-desktop]"
+        );
+        return desktop::import().await;
+    }
     let admin = admin_token(&dir)?;
     crate::proxy::http_client::init(None).map_err(|e| anyhow!(e))?;
     let mut ports = [10888, 10889, 10890];

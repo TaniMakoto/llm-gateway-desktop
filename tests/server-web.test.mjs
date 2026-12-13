@@ -63,3 +63,83 @@ test("a custom proxy or non-tailnet hostname does not become the suggested model
     );
   }
 });
+
+const actions = readFileSync(
+  new URL("../server/web/actions.js", import.meta.url),
+  "utf8",
+);
+const editor = new Script(
+  source +
+    "\n" +
+    actions +
+    `
+  state = fixture;
+  dialog = (_, fields, label, submit) => { capture.fields = fields; capture.submit = submit; };
+  save = list => { capture.saved = list; };
+  provider(0);
+  providers();
+`,
+);
+
+test("imported routes remain editable without losing metadata after removing a row", async () => {
+  const capture = {};
+  const base = "https://api.example.org";
+  const fixture = {
+    overrideCount: 2,
+    policies: { spare: "weighted_round_robin" },
+    providers: [
+      {
+        id: "remote",
+        name: "Remote",
+        baseUrl: base,
+        enabled: false,
+        maxConcurrentRequests: 0,
+        models: ["unused", "spare"].map((alias, i) => ({
+          alias,
+          upstreamModel: alias,
+          apiFormat: "openai_chat",
+          metadata: { contextLength: (i + 1) * 1024 },
+        })),
+      },
+      { id: "draft", baseUrl: base, enabled: false, models: [] },
+    ],
+  };
+  const row = {
+    dataset: { original: "1" },
+    querySelector(selector) {
+      return {
+        "[name=model]": { value: "spare" },
+        "[name=alias]": { value: "renamed" },
+        select: { value: "openai_chat" },
+        "[name=active]": { checked: true },
+      }[selector];
+    },
+  };
+  const element = { addEventListener() {}, querySelectorAll: () => [row] };
+  const html = editor.runInNewContext({
+    document: { querySelector: () => element, addEventListener() {} },
+    setInterval() {},
+    fixture,
+    capture,
+  });
+  assert.match(html, /已加载 2 组模型能力覆盖/);
+  assert.match(html, /草稿/);
+  assert.match(html, /spare（无启用线路）/);
+  assert.match(html, /value="weighted_round_robin" selected/);
+  assert.match(capture.fields, /min="0" max="128" name="max" value="0"/);
+  assert.match(capture.fields, /data-original="1"/);
+  const form = new Map([
+    ["base", base],
+    ["max", "0"],
+  ]);
+  await capture.submit(form);
+  assert.equal(capture.saved[0].models[0].metadata.contextLength, 2048);
+  form.set("base", "https://other.example.org");
+  await capture.submit(form);
+  assert.equal(capture.saved[0].models[0].metadata, undefined);
+  element.querySelectorAll = () => [];
+  await capture.submit(form);
+  assert.equal(capture.saved[0].models.length, 0);
+  form.set("enabled", "on");
+  await assert.rejects(capture.submit(form), /请先添加模型/);
+});
